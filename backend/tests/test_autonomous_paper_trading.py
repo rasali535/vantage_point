@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from paper_trading.autopilot import calculate_spot_quantity, configured_pairs
 from paper_trading.engine import PaperTradeError
-from agents.contracts import TradeAction
 from agents.performance import PerformanceAgent
 
 
