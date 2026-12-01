@@ -40,6 +40,11 @@ class ExnessPaperMarketData:
         return self._client
 
     @staticmethod
+    def supports_pair(pair: str) -> bool:
+        """Return whether the active Exness read-only rollout supports this pair."""
+        return isinstance(pair, str) and pair.strip().upper() in PAIR_TO_INSTRUMENT
+
+    @staticmethod
     def instrument_for_pair(pair: str) -> str:
         normalized = pair.strip().upper()
         instrument = PAIR_TO_INSTRUMENT.get(normalized)
