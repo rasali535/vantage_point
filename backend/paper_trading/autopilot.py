@@ -18,8 +18,6 @@ from agents.contracts import PortfolioRiskSnapshot, TradeAction
 from agents.kraken import KrakenAgent
 from markets.providers.exness_paper import ExnessPaperMarketData
 from markets.providers.twelve_data import TwelveDataPaperMarketData
-from agents.orchestrator import TradingOrchestrator
-from agents.whipsaw_protection import whipsaw_protection
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
 from paper_trading.engine import (
@@ -53,7 +51,6 @@ def _build_market_provider():
 
 
 _market = _build_market_provider()
-_orchestrator = TradingOrchestrator()
 
 DEFAULT_AUTOTRADE_PAIRS = (
     "EUR/USD,GBP/USD,USD/JPY,AUD/USD,USD/CAD,USD/CHF,EUR/GBP,EUR/JPY,"
@@ -656,27 +653,6 @@ async def _execute_momentum_signal(db, account: dict, pair: str, ticker: dict,
         "stop_loss":str(stop),"take_profit":str(target)})
     return {"pair":pair,"decision":"BUY","timeframe":"15m+1h","conviction":"15M_1H_MOMENTUM",
         "fill":fill,"account_version":saved.get("version"),"analysis":analysis}
-
-
-def _opportunity_score(pair: str, ticker: dict, candles_5m: list, candles_1m: list | None = None) -> float:
-    """Rank 1m & 5m scalping opportunities with priority for Metals and fast movers."""
-    try:
-        scalp = _evaluate_scalp_signal(pair, ticker, candles_5m, candles_1m)
-        if scalp["signal"] != TradeAction.BUY:
-            return -999.0
-        c1 = candles_1m if (candles_1m and len(candles_1m) >= 6) else candles_5m
-        closes_1m = [float(c["close"]) for c in c1[-6:] if float(c.get("close", 0)) > 0]
-        closes_5m = [float(c["close"]) for c in candles_5m[-6:] if float(c.get("close", 0)) > 0]
-        mom_1m = ((closes_1m[-1] - closes_1m[0]) / closes_1m[0] * 100.0) if len(closes_1m) >= 2 else 0.0
-        mom_5m = ((closes_5m[-1] - closes_5m[0]) / closes_5m[0] * 100.0) if len(closes_5m) >= 2 else 0.0
-        cat = instrument_category(pair)
-        metals_boost = 3.5 if cat == "metals" else 0.0
-        velocity_boost = max(0.0, float(scalp["vel_1m"]) * 2.5 + float(scalp["vel_5m"]) * 2.0)
-        conf_boost = float(scalp["confidence"]) * 5.0
-        chg = abs(float(ticker.get("change_percent", 0.0))) * 0.35
-        return round(metals_boost + velocity_boost + conf_boost + mom_1m * 4.0 + mom_5m * 2.5 + chg, 4)
-    except Exception:
-        return -999.0
 
 
 async def run_autopilot_cycle(db=None) -> dict:
