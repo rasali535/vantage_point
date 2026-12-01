@@ -18,9 +18,6 @@ from agents.contracts import PortfolioRiskSnapshot, TradeAction
 from agents.kraken import KrakenAgent
 from markets.providers.exness_paper import ExnessPaperMarketData
 from markets.providers.twelve_data import TwelveDataPaperMarketData
-from agents.orchestrator import TradingOrchestrator
-from agents.technical_analyst import TechnicalAnalystAgent
-from agents.whipsaw_protection import whipsaw_protection
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
 from paper_trading.engine import (
@@ -54,8 +51,6 @@ def _build_market_provider():
 
 
 _market = _build_market_provider()
-_orchestrator = TradingOrchestrator()
-_technical_precheck = TechnicalAnalystAgent()
 
 DEFAULT_AUTOTRADE_PAIRS = (
     "EUR/USD,GBP/USD,USD/JPY,AUD/USD,USD/CAD,USD/CHF,EUR/GBP,EUR/JPY,"
@@ -511,7 +506,7 @@ async def _mark_and_protect_positions(db, account: dict) -> tuple[dict, dict[str
                 prices[p] = val
 
     # Medium-duration momentum positions retain their original ATR stop and 2R target.
-    # Do not apply scalp-era percentage locks that prematurely close trend winners.
+    # Preserve the original ATR stop and 2R target for medium-duration momentum positions.
     stops_ratcheted = False
 
     equity = account_equity(working, prices)
@@ -580,408 +575,6 @@ def _portfolio_exposure_usd(account: dict, prices: dict[str, Decimal]) -> Decima
             raise PaperTradeError("Cannot calculate portfolio exposure from invalid position data.")
         exposure += quantity * mark
     return exposure
-
-
-def _ema_series(values: list[float], period: int) -> float | None:
-    if not values:
-        return None
-    alpha = 2.0 / (period + 1.0)
-    ema = values[0]
-    for v in values[1:]:
-        ema = v * alpha + ema * (1.0 - alpha)
-    return ema
-
-
-def _evaluate_scalp_signal(
-    pair: str,
-    ticker: dict,
-    candles_5m: list,
-    candles_1m: list | None = None,
-) -> dict:
-    """Evaluate 1m & 5m high-speed scalping setup for Metals and fast movers."""
-    c5 = candles_5m or []
-    c1 = candles_1m if (candles_1m and len(candles_1m) >= 8) else c5
-    tech_5m = _technical_precheck.analyse(c5)
-    tech_1m = _technical_precheck.analyse(c1)
-
-    closes_1m = [float(c["close"]) for c in c1[-24:] if float(c.get("close", 0)) > 0]
-    closes_5m = [float(c["close"]) for c in c5[-24:] if float(c.get("close", 0)) > 0]
-    ema8_1m = _ema_series(closes_1m, 8)
-    ema21_1m = _ema_series(closes_1m, 21)
-    ema8_5m = _ema_series(closes_5m, 8)
-    ema21_5m = _ema_series(closes_5m, 21)
-
-    atr_1m = float(tech_1m.atr or 0.0)
-    atr_5m = float(tech_5m.atr or atr_1m or 0.0)
-    vel_1m = ((closes_1m[-1] - closes_1m[-4]) / atr_1m) if (len(closes_1m) >= 4 and atr_1m > 0) else 0.0
-    vel_5m = ((closes_5m[-1] - closes_5m[-4]) / atr_5m) if (len(closes_5m) >= 4 and atr_5m > 0) else 0.0
-    last_bar_bull_1m = len(c1) >= 1 and float(c1[-1].get("close", 0)) >= float(c1[-1].get("open", 0))
-    micro_bull_1m = bool(ema8_1m and ema21_1m and ema8_1m >= ema21_1m and closes_1m and closes_1m[-1] >= ema8_1m)
-    micro_bull_5m = bool(ema8_5m and ema21_5m and ema8_5m >= ema21_5m and closes_5m and closes_5m[-1] >= ema8_5m)
-
-    category = instrument_category(pair)
-    is_metal = category == "metals"
-    rsi_1m = float(tech_1m.rsi_14 or 50.0)
-    rsi_5m = float(tech_5m.rsi_14 or 50.0)
-
-    # Determine composite scalp signal & confidence
-    signal = TradeAction.HOLD
-    timeframe = "5m"
-    conf = 0.58
-    reasons: list[str] = []
-
-    if tech_5m.signal == TradeAction.BUY and (tech_1m.signal == TradeAction.BUY or micro_bull_1m):
-        signal = TradeAction.BUY
-        timeframe = "1m+5m"
-        conf = 0.82
-        reasons.append("1m + 5m dual-timeframe bullish alignment")
-    elif (tech_1m.signal == TradeAction.BUY or (micro_bull_1m and vel_1m >= 0.35 and last_bar_bull_1m)) and tech_5m.signal != TradeAction.SELL and rsi_1m <= 73.0:
-        signal = TradeAction.BUY
-        timeframe = "1m"
-        conf = 0.76
-        reasons.append(f"1m micro-breakout scalp (vel={vel_1m:+.2f} ATR)")
-    elif (tech_5m.signal == TradeAction.BUY or (micro_bull_5m and vel_5m >= 0.30)) and rsi_5m <= 72.0:
-        signal = TradeAction.BUY
-        timeframe = "5m"
-        conf = 0.74
-        reasons.append(f"5m momentum scalp (vel={vel_5m:+.2f} ATR)")
-    elif is_metal and (micro_bull_1m or micro_bull_5m) and (vel_1m > 0.05 or vel_5m > 0.05) and 36.0 <= rsi_1m <= 70.0:
-        signal = TradeAction.BUY
-        timeframe = "1m+5m"
-        conf = 0.75
-        reasons.append("Metals priority 1m/5m continuation setup")
-    elif tech_1m.signal == TradeAction.SELL and tech_5m.signal == TradeAction.SELL:
-        signal = TradeAction.SELL
-        timeframe = "1m+5m"
-        conf = 0.80
-        reasons.append("1m + 5m dual-timeframe bearish reversal")
-    elif tech_5m.signal == TradeAction.SELL or (tech_1m.signal == TradeAction.SELL and vel_1m <= -0.45):
-        signal = TradeAction.SELL
-        timeframe = "1m" if tech_1m.signal == TradeAction.SELL else "5m"
-        conf = 0.73
-        reasons.append("Short-term momentum exhaustion / sell trigger")
-
-    if signal == TradeAction.BUY:
-        if is_metal:
-            conf = min(0.95, conf + 0.06)
-            reasons.append("Metals scalping priority boost")
-        if vel_1m >= 0.60 or vel_5m >= 0.60:
-            conf = min(0.96, conf + 0.05)
-            reasons.append("High-velocity fast mover")
-        if 48.0 <= rsi_1m <= 66.0:
-            conf = min(0.96, conf + 0.03)
-
-    return {
-        "signal": signal,
-        "confidence": D(str(round(conf, 2))),
-        "timeframe": timeframe,
-        "tech_5m": tech_5m,
-        "tech_1m": tech_1m,
-        "atr": tech_5m.atr if (tech_5m.atr and tech_5m.atr > 0) else tech_1m.atr,
-        "vel_1m": round(vel_1m, 3),
-        "vel_5m": round(vel_5m, 3),
-        "rationale": (
-            f"[{timeframe.upper()} SCALP · {category.upper()}] "
-            f"{'; '.join(reasons) or 'Technical scalp evaluation'} "
-            f"(1m RSI={rsi_1m:.1f}, 5m RSI={rsi_5m:.1f}, 1m vel={vel_1m:+.2f} ATR, 5m vel={vel_5m:+.2f} ATR)."
-        ),
-    }
-
-
-async def _execute_signal(
-    db,
-    account: dict,
-    pair: str,
-    ticker: dict,
-    candles: list,
-    portfolio: PortfolioRiskSnapshot,
-    portfolio_prices: dict[str, Decimal],
-    candles_1m: list | None = None,
-) -> dict:
-    current = account.get("positions", {}).get(pair)
-    scalp = _evaluate_scalp_signal(pair, ticker, candles, candles_1m)
-    technical_precheck = scalp["tech_5m"]
-    tech_1m = scalp["tech_1m"]
-
-    # Instant Scalp Profit Harvesting on open positions:
-    # bank realized USD profit when a scalp reaches >= +0.18% net gain OR
-    # >= +0.07% net gain while 1m/5m momentum stalls or turns overbought.
-    if current:
-        price_now = D(str(ticker["last"]))
-        avg_entry = D(str(current.get("average_entry", "0")))
-        if avg_entry > 0 and price_now > avg_entry:
-            gain_pct = (price_now - avg_entry) / avg_entry * D("100")
-            # Strategic Profit Harvesting on open positions:
-            # Let high-conviction winners run; bank profit when a position reaches its target extension
-            # (>= +0.65% net) OR >= +0.25% net gain when momentum shows clear technical reversal.
-            trend_reversal = (
-                scalp["signal"] == TradeAction.SELL
-                and tech_1m.signal == TradeAction.SELL
-                and scalp["vel_1m"] < -0.20
-            )
-            if gain_pct >= D("0.65") or (gain_pct >= D("0.25") and trend_reversal):
-                quantity = D(str(current["quantity"]))
-                updated, fill = simulate_order(
-                    account,
-                    pair=pair,
-                    side="SELL",
-                    quantity=quantity,
-                    reference_price=price_now,
-                    idempotency_key=f"autopilot:strategic-harvest:{pair}:{uuid.uuid4().hex}",
-                )
-                saved = await _save_account(db, account, updated)
-                harvest_rationale = (
-                    f"[STRATEGIC PROFIT HARVEST] Banked +{gain_pct:.3f}% gain on {pair} "
-                    f"@ {fill.get('fill_price')} (realized P&L ${fill.get('realized_pnl_usd')})."
-                )
-                await _record_event(db, {
-                    **fill,
-                    "event_type": "scalp_profit_harvest",
-                    "strategy_confidence": str(scalp["confidence"]),
-                    "strategy_rationale": harvest_rationale,
-                    "technical_analysis": tech_1m.model_dump(mode="json"),
-                })
-                return {
-                    "pair": pair,
-                    "decision": "SELL",
-                    "fill": fill,
-                    "account_version": saved.get("version"),
-                    "reason": harvest_rationale,
-                }
-
-    if scalp["signal"] == TradeAction.HOLD:
-        return {"pair": pair, "decision": "HOLD", "reason": "1m/5m scalping pre-check found no high-confidence entry or exit signal."}
-    if scalp["signal"] == TradeAction.BUY and current:
-        return {"pair": pair, "decision": "HOLD", "reason": "A paper scalp position is already open for this pair."}
-    if scalp["signal"] == TradeAction.SELL and not current:
-        return {"pair": pair, "decision": "HOLD", "reason": "No open long position exists to close."}
-
-    confidence_floor = D(os.getenv("PAPER_AUTOTRADING_MIN_CONFIDENCE", "0.62"))
-    if not D("0.5") <= confidence_floor <= D("1"):
-        return {"pair": pair, "decision": "HOLD", "reason": "Autonomous confidence threshold is outside the safe 0.5–1.0 range."}
-
-    # Spend model calls when deterministic indicators show a compatible
-    # candidate entry or exit; if the LLM stage times out or hesitates on a
-    # confirmed 1m/5m scalp signal, fall back to deterministic scalping
-    # parameters while keeping the DeterministicRiskEngine authoritative.
-    cycle = None
-    if os.getenv("PAPER_AUTOTRADING_USE_LLM", "false").lower() == "true":
-        try:
-            cycle = await asyncio.wait_for(
-                _orchestrator.run(
-                    pair=pair,
-                    ticker=ticker,
-                    candles=candles,
-                    portfolio=portfolio,
-                    closed_trades=account.get("orders", []),
-                ),
-                timeout=float(os.getenv("PAPER_AUTOTRADING_PAIR_TIMEOUT_SECONDS", "14")),
-            )
-        except Exception as exc:
-            logger.warning("paper_autopilot_llm_fallback pair=%s error_type=%s", pair, type(exc).__name__)
-            cycle = None
-
-    if cycle is not None:
-        action = cycle.strategy.action
-        confidence = max(D(str(cycle.strategy.confidence)), scalp["confidence"])
-        technical_signal = scalp["signal"]
-        atr_val = scalp["atr"] or cycle.technical_analysis.atr
-        rationale = f"{scalp['rationale']} | {cycle.strategy.rationale}"
-        if action == TradeAction.HOLD and scalp["signal"] in {TradeAction.BUY, TradeAction.SELL}:
-            action = scalp["signal"]
-    else:
-        action = scalp["signal"]
-        confidence = scalp["confidence"]
-        technical_signal = scalp["signal"]
-        atr_val = scalp["atr"]
-        rationale = scalp["rationale"]
-
-    signal_report = whipsaw_protection.evaluate_signal_quality(candles, account.get("orders", []), action.value)
-    analysis = {
-        "strategy": {
-            "action": action.value,
-            "confidence": float(confidence),
-            "rationale": rationale,
-            "timeframe": scalp["timeframe"],
-        },
-        "technical_analysis": (cycle.technical_analysis if cycle else technical_precheck).model_dump(mode="json"),
-        "scalp_1m": tech_1m.model_dump(mode="json"),
-        "risk_assessment": cycle.risk_assessment.model_dump(mode="json") if cycle else {"summary": "Deterministic risk gate active"},
-        "execution_assessment": cycle.execution_assessment.model_dump(mode="json") if cycle else {"status": "paper_simulation"},
-        "performance": cycle.performance_context if cycle else {},
-        "signal_quality": signal_report,
-    }
-    if signal_report.get("action_recommendation") == "FORCE_HOLD" and confidence < D("0.78"):
-        action = TradeAction.HOLD
-
-    if confidence < confidence_floor or action == TradeAction.HOLD:
-        return {"pair": pair, "decision": "HOLD", "reason": "Confidence or signal-quality threshold not met.", "analysis": analysis}
-
-    if action == TradeAction.BUY and not current:
-        cooldown_remaining = reentry_cooldown_remaining(account.get("orders", []), pair)
-        if cooldown_remaining > 0:
-            return {
-                "pair": pair,
-                "decision": "HOLD",
-                "reason": f"Re-entry cooldown active for {cooldown_remaining}s after the previous exit.",
-                "cooldown_remaining_seconds": cooldown_remaining,
-            }
-
-    if action == TradeAction.BUY:
-        if technical_signal != TradeAction.BUY or current:
-            return {"pair": pair, "decision": "HOLD", "reason": "Technical confirmation missing or position already open."}
-        if not atr_val or atr_val <= 0:
-            return {"pair": pair, "decision": "HOLD", "reason": "ATR unavailable; safe stop distance cannot be calculated."}
-
-        price = D(str(ticker["last"]))
-        from paper_trading.engine import simulation_settings
-        fee_rate, slippage_bps = simulation_settings()
-        slippage = slippage_bps / D("10000")
-        entry_estimate = price * (D("1") + slippage)
-        # Confidence-weighted dynamic lot sizing & strategic conviction scaling:
-        # High conviction (>= 80%): 28% to 35% lot allocation (conviction multiplier 1.35x, wide trend target)
-        # Strong conviction (70% - 79%): 18% to 22% lot allocation (standard multiplier 1.0x)
-        # Moderate conviction (58% - 69%): 12% to 15% lot allocation (exploratory multiplier 0.75x)
-        conf_float = float(confidence)
-        # Calculate the stop distance before deriving a target from it.
-        stop_distance = max(D(str(atr_val)) * D("1.2"), entry_estimate * D("0.0020"))
-        if conf_float >= 0.80:
-            conviction_pct = D("32")
-            conviction_tier = "HIGH_CONVICTION"
-            target_distance = max(stop_distance * D("2.4"), entry_estimate * D("0.0120"))
-        elif conf_float >= 0.70:
-            conviction_pct = D("20")
-            risk_multiplier = D("1.0")
-            conviction_tier = "STRONG_CONVICTION"
-            target_distance = max(stop_distance * D("1.8"), entry_estimate * D("0.0070"))
-        else:
-            conviction_pct = D("14")
-            risk_multiplier = D("1.0")
-            conviction_tier = "MODERATE_CONVICTION"
-            target_distance = max(stop_distance * D("1.3"), entry_estimate * D("0.0035"))
-        stop = entry_estimate - stop_distance
-        target = entry_estimate + target_distance
-        policy = _active_risk_policy()
-        max_open_positions = min(3, max(1, int(os.getenv("PAPER_AUTOTRADING_MAX_OPEN_POSITIONS", "3"))))
-        if portfolio.open_positions >= max_open_positions:
-            return {
-                "pair": pair,
-                "decision": "HOLD",
-                "reason": f"Portfolio position limit reached ({max_open_positions}); manage existing positions before adding risk.",
-            }
-        try:
-            configured_exposure_pct = D(os.getenv("PAPER_AUTOTRADING_MAX_GROSS_EXPOSURE_PCT", "60"))
-        except Exception:
-            return {"pair": pair, "decision": "HOLD", "reason": "Portfolio exposure limit is invalid; entry blocked."}
-        if not configured_exposure_pct.is_finite() or configured_exposure_pct <= 0:
-            return {"pair": pair, "decision": "HOLD", "reason": "Portfolio exposure limit must be positive; entry blocked."}
-        max_gross_exposure_pct = min(D("60"), configured_exposure_pct)
-        current_exposure = _portfolio_exposure_usd(account, portfolio_prices)
-        exposure_headroom = (
-            portfolio.equity * max_gross_exposure_pct / D("100") - current_exposure
-        )
-        if exposure_headroom < D("5"):
-            return {
-                "pair": pair,
-                "decision": "HOLD",
-                "reason": "Portfolio gross-exposure cap reached; preserving at least 40% cash rather than forcing another entry.",
-                "gross_exposure_usd": str(current_exposure),
-                "max_gross_exposure_pct": str(max_gross_exposure_pct),
-            }
-        # The operator-facing contract is a hard 20% maximum per new pair.
-        # An environment override may tighten this limit, but can never raise it.
-        configured_max_position_pct = D(os.getenv("PAPER_AUTOTRADING_MAX_POSITION_PCT", "20"))
-        if configured_max_position_pct <= 0:
-            return {"pair": pair, "decision": "HOLD", "reason": "Configured per-pair allocation limit must be positive."}
-        max_position_pct = min(D("20"), conviction_pct, configured_max_position_pct)
-        allocatable_cash = min(
-            D(str(account["cash"])) * D("0.995"),
-            portfolio.equity * max_position_pct / D("100"),
-            exposure_headroom,
-        )
-        if allocatable_cash < D("5"):
-            return {"pair": pair, "decision": "HOLD", "reason": "Available cash or position allocation budget is below $5 minimum."}
-        quantity = calculate_spot_quantity(
-            portfolio.equity,
-            allocatable_cash,
-            entry_estimate,
-            stop,
-            policy.max_trade_risk_pct * D("0.995"),
-            fee_rate,
-        )
-        if quantity <= 0 or (quantity * entry_estimate) < D("2"):
-            return {"pair": pair, "decision": "HOLD", "reason": "Risk-sized quantity is below supported precision or minimum notional."}
-
-        updated, fill = simulate_order(
-            account,
-            pair=pair,
-            side="BUY",
-            quantity=quantity,
-            reference_price=price,
-            idempotency_key=f"autopilot:entry:{pair}:{uuid.uuid4().hex}",
-            stop_loss_price=stop,
-            take_profit_price=target,
-            risk_engine=DeterministicRiskEngine(policy),
-            portfolio_prices={**portfolio_prices, pair: D(str(ticker["last"]))},
-        )
-        saved = await _save_account(db, account, updated)
-        await _record_event(db, {
-            **fill,
-            "event_type": "autonomous_trade_entry",
-            "conviction_tier": conviction_tier,
-            "conviction_allocation_pct": str(max_position_pct),
-            "timeframe": scalp["timeframe"],
-            "strategy_confidence": str(confidence),
-            "strategy_rationale": rationale[:1000],
-            "technical_analysis": analysis.get("technical_analysis"),
-            "stop_loss": str(stop),
-            "take_profit": str(target),
-        })
-        return {
-            "pair": pair,
-            "decision": "BUY",
-            "timeframe": scalp["timeframe"],
-            "conviction": conviction_tier,
-            "allocation_pct": str(max_position_pct),
-            "fill": fill,
-            "account_version": saved.get("version"),
-            "analysis": analysis,
-        }
-
-    if action == TradeAction.SELL and current:
-        if technical_signal != TradeAction.SELL:
-            return {"pair": pair, "decision": "HOLD", "reason": "Technical exit confirmation missing."}
-        price = D(str(ticker["last"]))
-        avg_entry = D(str(current.get("average_entry", "0")))
-        # Do not close on an indicator reversal if the position is flat or slightly negative
-        # (let protective stop_loss / take_profit manage the trade instead of churning fees).
-        if avg_entry > 0 and price < avg_entry * D("1.0010"):
-            return {
-                "pair": pair,
-                "decision": "HOLD",
-                "reason": "Position held; awaiting net-profitable target or protective stop.",
-                "analysis": analysis,
-            }
-        quantity = D(str(current["quantity"]))
-        updated, fill = simulate_order(
-            account,
-            pair=pair,
-            side="SELL",
-            quantity=quantity,
-            reference_price=price,
-            idempotency_key=f"autopilot:signal-exit:{pair}:{current.get('opened_at', 'position')}",
-        )
-        saved = await _save_account(db, account, updated)
-        await _record_event(db, {
-            **fill,
-            "event_type": "autonomous_signal_exit",
-            "strategy_confidence": str(confidence),
-            "strategy_rationale": rationale[:1000],
-            "technical_analysis": analysis.get("technical_analysis"),
-        })
-        return {"pair": pair, "decision": "SELL", "fill": fill, "account_version": saved.get("version"), "analysis": analysis}
-
-    return {"pair": pair, "decision": "HOLD", "reason": "No compatible open position for this signal.", "analysis": analysis}
 
 
 async def _execute_momentum_signal(db, account: dict, pair: str, ticker: dict,
@@ -1062,27 +655,6 @@ async def _execute_momentum_signal(db, account: dict, pair: str, ticker: dict,
         "fill":fill,"account_version":saved.get("version"),"analysis":analysis}
 
 
-def _opportunity_score(pair: str, ticker: dict, candles_5m: list, candles_1m: list | None = None) -> float:
-    """Rank 1m & 5m scalping opportunities with priority for Metals and fast movers."""
-    try:
-        scalp = _evaluate_scalp_signal(pair, ticker, candles_5m, candles_1m)
-        if scalp["signal"] != TradeAction.BUY:
-            return -999.0
-        c1 = candles_1m if (candles_1m and len(candles_1m) >= 6) else candles_5m
-        closes_1m = [float(c["close"]) for c in c1[-6:] if float(c.get("close", 0)) > 0]
-        closes_5m = [float(c["close"]) for c in candles_5m[-6:] if float(c.get("close", 0)) > 0]
-        mom_1m = ((closes_1m[-1] - closes_1m[0]) / closes_1m[0] * 100.0) if len(closes_1m) >= 2 else 0.0
-        mom_5m = ((closes_5m[-1] - closes_5m[0]) / closes_5m[0] * 100.0) if len(closes_5m) >= 2 else 0.0
-        cat = instrument_category(pair)
-        metals_boost = 3.5 if cat == "metals" else 0.0
-        velocity_boost = max(0.0, float(scalp["vel_1m"]) * 2.5 + float(scalp["vel_5m"]) * 2.0)
-        conf_boost = float(scalp["confidence"]) * 5.0
-        chg = abs(float(ticker.get("change_percent", 0.0))) * 0.35
-        return round(metals_boost + velocity_boost + conf_boost + mom_1m * 4.0 + mom_5m * 2.5 + chg, 4)
-    except Exception:
-        return -999.0
-
-
 async def run_autopilot_cycle(db=None) -> dict:
     """Run one autonomous 15m/1h momentum paper cycle; caller must hold the worker lease."""
     if os.getenv("PAPER_TRADING_ENABLED", "false").lower() != "true":
@@ -1103,25 +675,52 @@ async def run_autopilot_cycle(db=None) -> dict:
     portfolio = _portfolio_snapshot(account, held_prices)
     policy = _active_risk_policy()
 
-    # A loss-limit breach blocks new entries, but does not disable position protection.
+    # A loss-limit breach blocks new entries, but never disables protection of
+    # already-open positions. Record an explicit result for every configured pair
+    # rather than persisting an unexplained completed run with results=[].
     portfolio_gate = DeterministicRiskEngine(policy).evaluate_portfolio_state(
         daily_loss_pct=portfolio.daily_loss_pct,
         drawdown_pct=portfolio.drawdown_pct,
         open_positions=portfolio.open_positions,
         leverage=portfolio.leverage,
     )
+    pairs = configured_pairs()
     results = []
-    if portfolio_gate.get("approved") or account.get("positions"):
-        pairs = configured_pairs()
+    market_data_pairs_checked = 0
+    risk_blocked = not bool(portfolio_gate.get("approved"))
+    if risk_blocked:
+        gate_reason = str(
+            portfolio_gate.get("reason")
+            or portfolio_gate.get("message")
+            or "Portfolio risk gate rejected new entries."
+        )
+        results.extend({
+            "pair": pair,
+            "decision": "BLOCKED",
+            "reason": f"Portfolio risk gate blocked new entries; market data was not requested. {gate_reason}",
+        } for pair in pairs)
+    else:
+        supports_pair = getattr(_market, "supports_pair", None)
+        scan_pairs = [
+            pair for pair in pairs
+            if supports_pair is None or supports_pair(pair)
+        ]
+        unsupported_pairs = [pair for pair in pairs if pair not in scan_pairs]
+        results.extend({
+            "pair": pair,
+            "decision": "UNSUPPORTED",
+            "reason": f"{pair} is not supported by the active {type(_market).__name__} market-data provider.",
+        } for pair in unsupported_pairs)
+
         refresh_ticks = getattr(_market, "refresh_ticks", None)
-        if refresh_ticks is not None:
+        if refresh_ticks is not None and scan_pairs:
             try:
-                await refresh_ticks(pairs)
+                await refresh_ticks(scan_pairs)
             except Exception as exc:
-                # Individual get_ticker calls retry a one-symbol snapshot below.
+                # Individual get_ticker calls retry one symbol below.
                 logger.warning(
-                    "paper_autopilot_tick_refresh_failed provider=exness error_type=%s reason=%s",
-                    type(exc).__name__, str(exc)[:240],
+                    "paper_autopilot_tick_refresh_failed provider=%s error_type=%s reason=%s",
+                    type(_market).__name__, type(exc).__name__, str(exc)[:240],
                 )
         sem = asyncio.Semaphore(6)
 
@@ -1149,7 +748,8 @@ async def run_autopilot_cycle(db=None) -> dict:
                 errors = [error for error in (ticker_error, m15_error, h1_error) if error]
                 return pair, ticker, candles_15m, candles_1h, errors
 
-        loaded = await asyncio.gather(*(_load_pair_data(pair) for pair in pairs))
+        loaded = await asyncio.gather(*(_load_pair_data(pair) for pair in scan_pairs))
+        market_data_pairs_checked = len(loaded)
         held_items, candidates, failed = [], [], []
         for pair, ticker, candles_15m, candles_1h, errors in loaded:
             if errors or ticker is None or candles_15m is None or candles_1h is None:
@@ -1167,41 +767,73 @@ async def run_autopilot_cycle(db=None) -> dict:
                 failed.append((pair, details))
             elif pair in account.get("positions", {}):
                 held_items.append((pair, ticker, candles_15m, candles_1h))
-            elif portfolio_gate.get("approved"):
+            else:
                 signal = evaluate_momentum(candles_15m, candles_1h)
                 if signal.action == TradeAction.BUY:
                     candidates.append((signal.confidence, pair, ticker, candles_15m, candles_1h))
+                else:
+                    results.append({
+                        "pair": pair,
+                        "decision": "HOLD",
+                        "reason": signal.rationale,
+                        "timeframe": "15m+1h",
+                    })
 
-        results.extend({"pair":pair,"decision":"SKIPPED",
-            "reason":f"Market data unavailable; no trade attempted. {details}"} for pair, details in failed)
+        results.extend({
+            "pair": pair,
+            "decision": "SKIPPED",
+            "reason": f"Market data unavailable; no trade attempted. {details}",
+        } for pair, details in failed)
         for pair, _, _, _ in held_items:
-            results.append({"pair":pair,"decision":"HOLD",
-                "reason":"Existing momentum position is protected by its ATR stop and 2R target."})
-        candidates.sort(key=lambda item:item[0], reverse=True)
+            results.append({
+                "pair": pair,
+                "decision": "HOLD",
+                "reason": "Existing momentum position is protected by its ATR stop and 2R target.",
+            })
+        candidates.sort(key=lambda item: item[0], reverse=True)
         for _, pair, ticker, candles_15m, candles_1h in candidates:
             try:
                 account = await _get_account(db)
                 account, held_prices, _ = await _mark_and_protect_positions(db, account)
                 portfolio = _portfolio_snapshot(account, held_prices)
                 portfolio_gate = DeterministicRiskEngine(policy).evaluate_portfolio_state(
-                    daily_loss_pct=portfolio.daily_loss_pct, drawdown_pct=portfolio.drawdown_pct,
-                    open_positions=portfolio.open_positions, leverage=portfolio.leverage)
+                    daily_loss_pct=portfolio.daily_loss_pct,
+                    drawdown_pct=portfolio.drawdown_pct,
+                    open_positions=portfolio.open_positions,
+                    leverage=portfolio.leverage,
+                )
                 if not portfolio_gate.get("approved"):
-                    results.append({"pair":pair,"decision":"HOLD","reason":"Portfolio risk gate blocks new entries."})
+                    results.append({
+                        "pair": pair,
+                        "decision": "BLOCKED",
+                        "reason": "Portfolio risk gate blocked the entry after candidate ranking.",
+                    })
                     continue
                 results.append(await _execute_momentum_signal(
-                    db,account,pair,ticker,candles_15m,candles_1h,portfolio,held_prices))
+                    db, account, pair, ticker, candles_15m, candles_1h, portfolio, held_prices
+                ))
             except Exception as exc:
-                logger.exception("paper_momentum_pair_failed pair=%s error_type=%s",pair,type(exc).__name__)
-                results.append({"pair":pair,"decision":"SKIPPED",
-                    "reason":"Momentum analysis, risk gate or paper execution failed closed."})
+                logger.exception(
+                    "paper_momentum_pair_failed pair=%s error_type=%s",
+                    pair, type(exc).__name__,
+                )
+                results.append({
+                    "pair": pair,
+                    "decision": "SKIPPED",
+                    "reason": "Momentum analysis, risk gate or paper execution failed closed.",
+                })
 
     summary = {
-        "status": "completed",
+        "status": "blocked" if risk_blocked else "completed",
         "timestamp": _utcnow().isoformat(),
         "strategy": "15m_1h_momentum",
         "timeframes": ["15m", "1h"],
+        "pairs_considered": len(pairs),
         "pairs_checked": len(results),
+        "market_data_pairs_checked": market_data_pairs_checked,
+        "pairs_blocked_by_risk": len(pairs) if risk_blocked else sum(
+            1 for item in results if item.get("decision") == "BLOCKED"
+        ),
         "results": results,
         "protective_exits": protective_exits,
         "portfolio_gate": portfolio_gate,

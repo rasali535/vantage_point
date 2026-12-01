@@ -86,6 +86,7 @@ def initial_account(initial_cash: Any) -> dict:
         "cash": str(cash),
         "positions": {},
         "orders": [],
+        "order_count": 0,
         "version": 0,
         "initial_equity": str(cash),
         "peak_equity": str(cash),
@@ -237,6 +238,7 @@ def simulate_order(
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
     updated["orders"] = updated.get("orders", []) + [fill]
+    updated["order_count"] = len(updated["orders"])
     updated["version"] = int(updated.get("version", 0)) + 1
     return updated, {**fill, "duplicate": False}
 
