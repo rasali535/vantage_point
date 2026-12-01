@@ -38,6 +38,7 @@ class PaperTradingTests(unittest.TestCase):
         self.assertEqual(account["mode"], "paper")
         self.assertIn("BTC/USD", account["positions"])
         self.assertLess(Decimal(account["cash"]), Decimal("10000"))
+        self.assertEqual(account["order_count"], 1)
 
     def test_idempotency_returns_existing_fill_without_double_debit(self):
         first, fill = self.buy()
@@ -49,6 +50,7 @@ class PaperTradingTests(unittest.TestCase):
         self.assertTrue(duplicate["duplicate"])
         self.assertEqual(second["cash"], first["cash"])
         self.assertEqual(len(second["orders"]), 1)
+        self.assertEqual(second["order_count"], 1)
 
     def test_missing_policy_rejects_buy(self):
         with self.assertRaisesRegex(PaperTradeError, "Risk policy"):
@@ -83,6 +85,7 @@ class PaperTradingTests(unittest.TestCase):
         self.assertFalse(fill["exchange_order_submitted"])
         self.assertNotIn("BTC/USD", account["positions"])
         self.assertGreater(Decimal(account["realized_pnl"]), Decimal("0"))
+        self.assertEqual(account["order_count"], 2)
 
     def test_non_usd_pair_rejected(self):
         with self.assertRaisesRegex(PaperTradeError, "Forex pairs and USD-quoted"):
