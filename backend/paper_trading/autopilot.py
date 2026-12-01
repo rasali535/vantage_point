@@ -506,7 +506,7 @@ async def _mark_and_protect_positions(db, account: dict) -> tuple[dict, dict[str
                 prices[p] = val
 
     # Medium-duration momentum positions retain their original ATR stop and 2R target.
-    # Do not apply scalp-era percentage locks that prematurely close trend winners.
+    # Preserve the original ATR stop and 2R target for medium-duration momentum positions.
     stops_ratcheted = False
 
     equity = account_equity(working, prices)
