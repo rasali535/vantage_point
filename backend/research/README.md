@@ -33,7 +33,7 @@ used for strategy context and does not need spread columns.
 
 From the backend directory:
 
-    python -m scripts.run_historical_replay --pair XAU/USD --m15 data/xau_15m.csv --h1 data/xau_1h.csv --slippage-bps 0.5 --fee-rate 0.0001 --initial-balance 100 --risk-pct 2 --split 0.70 --output reports/xau_replay.json
+    python -m scripts.run_historical_replay --pair XAU/USD --m15 data/xau_15m.csv --h1 data/xau_1h.csv --slippage-bps 0.5 --fee-rate 0.0001 --initial-balance 100 --risk-pct 2 --max-daily-loss-pct 6 --max-drawdown-pct 12 --split 0.70 --output reports/xau_replay.json
 
 If the 15-minute file has bid/ask OHLC or a per-row spread column, omit
 --spread. Otherwise, provide a fixed full spread in absolute price units.
@@ -61,6 +61,8 @@ are not connected to the running paper strategy.
 - Fees are charged on each side's notional.
 - Position sizing risks at most the configured percentage of current cash at
   the strategy stop and is capped by available cash (1x notional ceiling).
+- Entry checks apply the configured daily-loss and peak-to-trough drawdown limits
+  (defaults: 6% and 12%, matching Vantage's documented fallback policy values).
 - Stop/target checks use bid OHLC. If both levels are touched within a candle,
   the stop is assumed to occur first. Opening gaps through a stop fill at the
   opening bid; a target gap is conservatively filled at the target.
@@ -72,7 +74,10 @@ The default split is chronological: 70% in-sample and 30% out-of-sample.
 Out-of-sample replay starts with a fresh simulated balance at the split; older
 candles are used only to warm up indicators. No random shuffling is used.
 
-The replay currently does not model swap/financing, latency, partial fills,
+The replay does not reproduce every environment-specific RiskPolicy setting,
+re-entry cooldown, market-hours/holiday gate, or multi-pair portfolio limit.
+Set the CLI risk assumptions to match the policy you want to evaluate. It also
+does not model swap/financing, latency, partial fills,
 market impact, currency conversion, broker-specific margin rules, weekend
 financing, or data-source outages. The current paper simulator's fee/slippage
 defaults are only starting assumptions; use verified instrument-specific
