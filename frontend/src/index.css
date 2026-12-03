@@ -1962,3 +1962,29 @@ a {
 .mf-notif-item:hover {
   background: #f8fafc;
 }
+
+
+/* Quant Intelligence workspace */
+.quant-page { display:flex; flex-direction:column; gap:14px; }
+.quant-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:14px; flex-wrap:wrap; }
+.quant-title { font-family:var(--font-display); font-size:25px; font-weight:800; color:#111827; }
+.quant-subtitle { color:var(--text-muted); font-size:12px; margin-top:4px; }
+.quant-safety { display:flex; align-items:center; gap:8px; padding:10px 13px; border:1px solid #bfdbfe; background:#eff6ff; border-radius:9px; color:#1e40af; font:700 10px var(--font-mono); letter-spacing:.05em; }
+.quant-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.quant-asset { background:#fff; border:1px solid var(--border); border-radius:12px; padding:16px; min-width:0; box-shadow:0 1px 3px rgba(15,23,42,.04); }
+.quant-asset-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; }
+.quant-pair { font:800 15px var(--font-mono); color:#111827; }
+.quant-pill { border-radius:999px; padding:4px 8px; font:700 9px var(--font-mono); text-transform:uppercase; background:#f1f5f9; color:#475569; }
+.quant-pill.ready { background:#ecfdf5; color:#047857; }
+.quant-pill.unavailable { background:#fff7ed; color:#9a3412; }
+.quant-timeframes { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.quant-frame { background:#f8fafc; border:1px solid #e2e8f0; border-radius:9px; padding:11px; min-width:0; }
+.quant-frame-title { font:700 10px var(--font-mono); letter-spacing:.08em; color:#64748b; margin-bottom:9px; }
+.quant-metric { display:flex; justify-content:space-between; gap:8px; padding:5px 0; border-bottom:1px solid #e9eef4; font:10px var(--font-mono); }
+.quant-metric:last-child { border:0; }
+.quant-metric span { color:#64748b; }
+.quant-metric strong { color:#111827; text-align:right; overflow-wrap:anywhere; }
+.quant-note { margin-top:10px; color:#64748b; font-size:11px; line-height:1.5; }
+.quant-empty { padding:28px; text-align:center; color:var(--text-muted); }
+@media(max-width:900px){.quant-grid{grid-template-columns:1fr 1fr;}}
+@media(max-width:620px){.quant-grid{grid-template-columns:1fr;}.quant-timeframes{grid-template-columns:1fr 1fr;}.quant-title{font-size:21px;}}

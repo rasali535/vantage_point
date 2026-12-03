@@ -6,6 +6,7 @@ import TradingView from './components/TradingView';
 import ChatBot from './components/ChatBot';
 import { API_BASE_URL } from './config';
 import PaperTrading from './pages/PaperTrading';
+import QuantIntelligence from './pages/QuantIntelligence';
 import MirofishTerminal from './components/MirofishTerminal';
 import { NotificationCenter } from './components/NotificationCenter';
 import { BrokerConnectionModal, type BrokerStatus } from './components/BrokerConnectionModal';
@@ -157,7 +158,7 @@ const Boardroom = ({ deliberations, loading, onRefresh }: { deliberations: any[]
 };
 
 const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'terminal' | 'paper' | 'trading' | 'boardroom' | 'audit'>('terminal');
+  const [activeTab, setActiveTab] = useState<'terminal' | 'paper' | 'trading' | 'intelligence' | 'boardroom' | 'audit'>('terminal');
   const [viewportMode, setViewportMode] = useState<'auto' | 'tablet' | 'mobile'>('auto');
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [notifCount, setNotifCount] = useState(0);
@@ -358,7 +359,7 @@ const App: React.FC = () => {
             </div>
             <div>
               <div className="mf-brand-eyebrow">
-                VANTAGE POINT · 1M/5M SCALPER · FX, METALS, INDICES &amp; CRYPTO
+                VANTAGE POINT · 15M/1H MOMENTUM · FX &amp; METALS
               </div>
               <div className="mf-brand-title">
                 VANTAGE POINT <span className="mf-brand-sep">·</span>{' '}
@@ -373,6 +374,7 @@ const App: React.FC = () => {
               { id: 'terminal', label: 'TERMINAL BOARD' },
               { id: 'paper', label: 'PAPER DESK & BOT' },
               { id: 'trading', label: 'AI SCANNER' },
+              { id: 'intelligence', label: 'QUANT INTELLIGENCE' },
               { id: 'boardroom', label: 'BOARDROOM' },
               { id: 'audit', label: 'AUDIT TRAIL' },
             ].map((tab) => (
@@ -503,7 +505,7 @@ const App: React.FC = () => {
             </button>
 
             <span className="mf-status-live mf-hide-xs">
-              <i /> LIVE · 1M/5M SCALP
+              <i /> PAPER · 15M/1H MOMENTUM
             </span>
             <span className="mf-status-round mf-hide-sm">ROUND #{totalRounds || 1}</span>
             <span className="mf-status-clock mf-hide-xs">{utcClock}</span>
@@ -537,6 +539,7 @@ const App: React.FC = () => {
           )}
           {activeTab === 'paper' && <PaperTrading />}
           {activeTab === 'trading' && <TradingView />}
+          {activeTab === 'intelligence' && <QuantIntelligence />}
           {activeTab === 'boardroom' && (
             <Boardroom
               deliberations={deliberations}
@@ -556,12 +559,12 @@ const App: React.FC = () => {
               <i /> AGENT ONLINE
             </span>
             <span>RESEARCH MODEL: HUGGING FACE QWEN (WHEN CONFIGURED)</span>
-            <span>MARKETS: 12 FX · 4 METALS · 6 INDICES · 10 CRYPTO</span>
+            <span>MARKETS: FX · METALS · READ-ONLY RESEARCH</span>
             <span>RISK POLICY: {(status?.risk_policy_status || 'CONFIGURED').toUpperCase()}</span>
             <span className="mf-footer-blue">MODE: PAPER &amp; RESEARCH</span>
           </div>
           <div className="mf-footer-right">
-            STACK: VANTAGE POINT · HUGGING FACE · KRAKEN MARKET DATA
+            STACK: VANTAGE POINT · EXNESS / TWELVE DATA · RESEARCH
           </div>
         </footer>
       </div>
@@ -574,6 +577,7 @@ const App: React.FC = () => {
           { id: 'terminal', label: 'Terminal', icon: LayoutDashboard },
           { id: 'paper', label: 'Paper Bot', icon: Bot },
           { id: 'trading', label: 'Scanner', icon: Activity },
+          { id: 'intelligence', label: 'Quant', icon: Activity },
           { id: 'boardroom', label: 'Boardroom', icon: Users },
           { id: 'audit', label: 'Audit', icon: Shield },
         ].map((item) => {
