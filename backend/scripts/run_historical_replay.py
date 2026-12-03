@@ -35,6 +35,8 @@ def main() -> int:
     parser.add_argument("--fee-rate", type=float, default=0.0001, help="Fee rate charged on each side's notional.")
     parser.add_argument("--initial-balance", type=float, default=100.0)
     parser.add_argument("--risk-pct", type=float, default=2.0)
+    parser.add_argument("--max-daily-loss-pct", type=float, default=6.0)
+    parser.add_argument("--max-drawdown-pct", type=float, default=12.0)
     parser.add_argument("--split", type=float, default=0.70, help="Chronological in-sample fraction (0.50–0.85).")
     parser.add_argument("--output", default="-", help="JSON output path, or - for stdout.")
     args = parser.parse_args()
@@ -44,7 +46,12 @@ def main() -> int:
         slippage_bps=args.slippage_bps,
         fee_rate=args.fee_rate,
     )
-    config = ReplayConfig(initial_balance=args.initial_balance, risk_pct=args.risk_pct)
+    config = ReplayConfig(
+        initial_balance=args.initial_balance,
+        risk_pct=args.risk_pct,
+        max_daily_loss_pct=args.max_daily_loss_pct,
+        max_drawdown_pct=args.max_drawdown_pct,
+    )
     report = compare_variants(
         args.pair, read_csv(args.m15), read_csv(args.h1), costs, config, args.split
     )
