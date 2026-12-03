@@ -24,7 +24,7 @@ from paper_trading.engine import (
     simulate_order, evaluate_protective_triggers,
 )
 from paper_trading.autopilot import (
-    _active_risk_policy, autopilot_status, configured_pairs, run_autopilot_once, set_autopilot_enabled
+    _active_risk_policy, _market, autopilot_status, configured_pairs, run_autopilot_once, set_autopilot_enabled
 )
 
 router = APIRouter()
@@ -84,8 +84,8 @@ async def get_trading_status():
             if held_pairs:
                 async def _fetch_mark(p: str):
                     try:
-                        t = await agent.get_ticker(p)
-                        return p, t["last"]
+                        t = await _market.get_ticker(p)
+                        return p, t.get("bid") or t["last"]
                     except Exception:
                         return p, None
 
@@ -101,8 +101,9 @@ async def get_trading_status():
                 **summary,
                 "autopilot_enabled": bool(auto_state and auto_state.get("enabled") is True),
                 "autopilot_pairs": configured_pairs(),
-                "scalp_mode": True,
-                "scalp_timeframes": ["1m", "5m"],
+                "scalp_mode": False,
+                "strategy_mode": "15m_1h_momentum",
+                "strategy_timeframes": ["15m", "1h"],
                 "recent_orders": orders_list,
             }
     except Exception as exc:
@@ -527,8 +528,8 @@ async def get_paper_account(x_paper_token: str | None = Header(default=None)):
     prices = {}
     try:
         for position in account.get("positions", {}).keys():
-            ticker = await get_kraken_agent().get_ticker(position)
-            prices[position] = ticker["last"]
+            ticker = await _market.get_ticker(position)
+            prices[position] = ticker.get("bid") or ticker["last"]
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Paper account valuation is temporarily unavailable.") from exc
     return account_summary(account, prices)
@@ -662,8 +663,8 @@ async def monitor_paper_positions(x_paper_token: str | None = Header(default=Non
             account = await _get_or_create_paper_account(db)
             prices = {}
             for pair in account.get("positions", {}).keys():
-                ticker = await get_kraken_agent().get_ticker(pair)
-                prices[pair] = ticker["last"]
+                ticker = await _market.get_ticker(pair)
+                prices[pair] = ticker.get("bid") or ticker["last"]
             updated, triggered = evaluate_protective_triggers(account, prices)
             if not triggered:
                 return {
