@@ -28,11 +28,17 @@ def buy_signal():
     return MomentumSignal(TradeAction.BUY, 0.8, "test signal", 0.24, 0.36, 0.72)
 
 
+def signal_after_hourly_warmup(history_15m, history_1h):
+    if len(history_1h) >= 50:
+        return buy_signal()
+    return MomentumSignal(TradeAction.HOLD, 0.0, "hourly warmup", None, None, None)
+
+
 class HistoricalReplayTests(unittest.TestCase):
     def test_entry_uses_next_bar_open_not_signal_close(self):
         m15 = make_candles(500, 900)
         h1 = make_candles(150, 3600)
-        with patch("research.historical_replay.evaluate_momentum", return_value=buy_signal()):
+        with patch("research.historical_replay.evaluate_momentum", side_effect=signal_after_hourly_warmup):
             report = run_replay("XAU/USD", m15, h1, ReplayCosts(), ReplayConfig())
         self.assertGreater(report["metrics"]["trade_count"], 0)
         first = report["trades"][0]
@@ -44,7 +50,7 @@ class HistoricalReplayTests(unittest.TestCase):
         h1 = make_candles(150, 3600)
         m15[201]["low"] = m15[201]["open"] - 0.5
         m15[201]["high"] = m15[201]["close"] + 1.0
-        with patch("research.historical_replay.evaluate_momentum", return_value=buy_signal()):
+        with patch("research.historical_replay.evaluate_momentum", side_effect=signal_after_hourly_warmup):
             report = run_replay("EUR/USD", m15, h1, ReplayCosts(), ReplayConfig())
         self.assertEqual(report["trades"][0]["exit_reason"], "stop_loss")
 
