@@ -89,8 +89,8 @@ class HistoricalReplayTests(unittest.TestCase):
         self.assertEqual(len(visible), 2)
 
     def test_comparison_has_separate_chronological_holdout(self):
-        m15 = make_candles(500, 900)
-        h1 = make_candles(180, 3600)
+        m15 = make_candles(800, 900)
+        h1 = make_candles(220, 3600)
         with patch("research.historical_replay.evaluate_momentum", return_value=buy_signal()):
             report = compare_variants("XAU/USD", m15, h1, ReplayCosts(), ReplayConfig())
         self.assertEqual(report["split"]["method"], "chronological_holdout")
@@ -100,6 +100,8 @@ class HistoricalReplayTests(unittest.TestCase):
         for variant in report["variants"].values():
             self.assertIn("out_of_sample", variant)
             self.assertIn("in_sample", variant)
+            self.assertEqual(variant["walk_forward"]["aggregate"]["fold_count"], 4)
+            self.assertEqual(len(variant["walk_forward"]["test_windows"]), 4)
 
 
 if __name__ == "__main__":
