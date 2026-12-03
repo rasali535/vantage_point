@@ -6,6 +6,7 @@ import TradingView from './components/TradingView';
 import ChatBot from './components/ChatBot';
 import { API_BASE_URL } from './config';
 import PaperTrading from './pages/PaperTrading';
+import QuantIntelligence from './pages/QuantIntelligence';
 import MirofishTerminal from './components/MirofishTerminal';
 import { NotificationCenter } from './components/NotificationCenter';
 import { BrokerConnectionModal, type BrokerStatus } from './components/BrokerConnectionModal';
@@ -373,6 +374,7 @@ const App: React.FC = () => {
               { id: 'terminal', label: 'TERMINAL BOARD' },
               { id: 'paper', label: 'PAPER DESK & BOT' },
               { id: 'trading', label: 'AI SCANNER' },
+              { id: 'intelligence', label: 'QUANT INTELLIGENCE' },
               { id: 'boardroom', label: 'BOARDROOM' },
               { id: 'audit', label: 'AUDIT TRAIL' },
             ].map((tab) => (
@@ -537,6 +539,7 @@ const App: React.FC = () => {
           )}
           {activeTab === 'paper' && <PaperTrading />}
           {activeTab === 'trading' && <TradingView />}
+          {activeTab === 'intelligence' && <QuantIntelligence />}
           {activeTab === 'boardroom' && (
             <Boardroom
               deliberations={deliberations}
@@ -574,6 +577,7 @@ const App: React.FC = () => {
           { id: 'terminal', label: 'Terminal', icon: LayoutDashboard },
           { id: 'paper', label: 'Paper Bot', icon: Bot },
           { id: 'trading', label: 'Scanner', icon: Activity },
+          { id: 'intelligence', label: 'Quant', icon: Activity },
           { id: 'boardroom', label: 'Boardroom', icon: Users },
           { id: 'audit', label: 'Audit', icon: Shield },
         ].map((item) => {
