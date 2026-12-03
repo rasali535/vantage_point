@@ -190,6 +190,8 @@ def _exit_reason(position: dict, quotes: dict) -> tuple[str, float] | None:
     bid_open, bid_high, bid_low = quotes["bid_open"], quotes["bid_high"], quotes["bid_low"]
     if bid_open <= stop:
         return "stop_loss_gap", bid_open
+    if bid_open >= target:
+        return "take_profit", target
     if bid_low <= stop:
         return "stop_loss", stop
     if bid_high >= target:
