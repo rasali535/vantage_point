@@ -1,7 +1,6 @@
 """Read-only quantitative intelligence endpoints."""
 import asyncio
 import logging
-import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
@@ -21,7 +20,7 @@ def _completed_candles(candles: list[dict], interval_seconds: int, now: int) -> 
         timestamp = candle.get("timestamp")
         if isinstance(timestamp, (int, float)) and int(timestamp) + interval_seconds <= now:
             completed.append(candle)
-    return completed
+    return sorted(completed, key=lambda item: int(item['timestamp']))
 
 
 async def _pair_report(pair: str, now: int) -> dict:
