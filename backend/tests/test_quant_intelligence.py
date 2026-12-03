@@ -46,7 +46,7 @@ class QuantIntelligenceTests(unittest.TestCase):
         self.assertEqual(report["status"], "invalid_data")
 
     def test_forming_candle_is_excluded(self):
-        now = 1_700_000_000 + 120 * 900
+        now = 1_700_000_000 + 2_100
         data = candles(3, timestamp=1_700_000_000)
         result = _completed_candles(data, 900, now)
         self.assertEqual(len(result), 2)
