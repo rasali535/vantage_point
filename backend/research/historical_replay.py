@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from statistics import median
 from typing import Any, Iterable
 
 from agents.contracts import TradeAction
@@ -440,6 +441,8 @@ def compare_variants(
         raise ValueError("split_fraction must be between 0.50 and 0.85.")
     m15 = validate_history(candles_15m, 900, "15m")
     h1 = validate_history(candles_1h, 3600, "1h")
+    if len(m15) < 800:
+        raise ValueError("Walk-forward comparison requires at least 800 15m bars (four 80-bar test windows plus warm-up).")
     split_index = int(len(m15) * split_fraction)
     if split_index < 240 or len(m15) - split_index < 80:
         raise ValueError("Replay needs at least 240 in-sample and 80 holdout 15m bars.")
@@ -457,6 +460,47 @@ def compare_variants(
             pair, m15, h1, costs, config, variant,
             entry_start_timestamp=split_timestamp,
         )
+        walk_forward_folds = []
+        fold_trade_sets = []
+        fold_returns = []
+        for fold_index in range(4):
+            test_start_index = int(len(m15) * (0.60 + fold_index * 0.10))
+            test_end_index = len(m15) if fold_index == 3 else int(len(m15) * (0.70 + fold_index * 0.10))
+            fold_m15 = m15[:test_end_index]
+            fold_h1 = [
+                item for item in h1
+                if item["timestamp"] + 3600 <= fold_m15[-1]["timestamp"] + 900
+            ]
+            fold_start = m15[test_start_index]["timestamp"]
+            fold_report = run_replay(
+                pair, fold_m15, fold_h1, costs, config, variant,
+                entry_start_timestamp=fold_start,
+            )
+            fold_trade_sets.extend(fold_report["trades"])
+            fold_returns.append(fold_report["metrics"]["total_return_pct"])
+            walk_forward_folds.append({
+                "fold": fold_index + 1,
+                "test_start_utc": datetime.fromtimestamp(fold_start, timezone.utc).isoformat(),
+                "test_end_utc": datetime.fromtimestamp(fold_m15[-1]["timestamp"] + 900, timezone.utc).isoformat(),
+                "metrics": fold_report["metrics"],
+                "risk_gate_entry_blocks": fold_report["risk_policy_assumptions"]["risk_gate_entry_blocks"],
+            })
+        wf_wins = [item["net_pnl"] for item in fold_trade_sets if item["net_pnl"] > 0]
+        wf_losses = [item["net_pnl"] for item in fold_trade_sets if item["net_pnl"] < 0]
+        wf_gross_profit, wf_gross_loss = sum(wf_wins), abs(sum(wf_losses))
+        wf_net = sum(item["net_pnl"] for item in fold_trade_sets)
+        walk_forward_summary = {
+            "fold_count": len(walk_forward_folds),
+            "profitable_folds": sum(1 for value in fold_returns if value > 0),
+            "trade_count": len(fold_trade_sets),
+            "win_rate_pct": round(len(wf_wins) / len(fold_trade_sets) * 100.0, 2) if fold_trade_sets else 0.0,
+            "net_profit_sum": round(wf_net, 8),
+            "profit_factor": round(wf_gross_profit / wf_gross_loss, 4) if wf_gross_loss > 0 else None,
+            "expectancy_per_trade": round(wf_net / len(fold_trade_sets), 8) if fold_trade_sets else 0.0,
+            "mean_fold_return_pct": round(sum(fold_returns) / len(fold_returns), 4),
+            "median_fold_return_pct": round(median(fold_returns), 4),
+            "worst_fold_return_pct": round(min(fold_returns), 4),
+        }
         variants[variant] = {
             "full_period": {
                 "metrics": full["metrics"],
@@ -471,6 +515,11 @@ def compare_variants(
                 "risk_gate_entry_blocks": out_of_sample["risk_policy_assumptions"]["risk_gate_entry_blocks"],
             },
             "out_of_sample_trades": out_of_sample["trades"],
+            "walk_forward": {
+                "method": "four_expanding_warmup_windows",
+                "test_windows": walk_forward_folds,
+                "aggregate": walk_forward_summary,
+            },
         }
     return {
         "pair": pair.strip().upper(),
@@ -487,6 +536,12 @@ def compare_variants(
             "in_sample_15m_bars": split_index,
             "out_of_sample_15m_bars": len(m15) - split_index,
             "note": "Holdout starts with a fresh simulated balance; pre-split candles are used only as indicator warm-up.",
+        },
+        "walk_forward_method": {
+            "fold_count": 4,
+            "initial_warmup_fraction": 0.60,
+            "test_window_fraction": 0.10,
+            "note": "Four non-overlapping 10% test windows; each fold uses prior history only for indicator warm-up and resets its simulated balance.",
         },
         "variants": variants,
         "warnings": [
