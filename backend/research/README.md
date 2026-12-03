@@ -74,6 +74,12 @@ The default split is chronological: 70% in-sample and 30% out-of-sample.
 Out-of-sample replay starts with a fresh simulated balance at the split; older
 candles are used only to warm up indicators. No random shuffling is used.
 
+The report also runs four expanding-history walk-forward test windows. Each
+window tests a separate 10% chronological block (60–70%, 70–80%, 80–90%,
+90–100%), uses all earlier candles only for indicator warm-up, and starts with
+a fresh simulated balance. At least 800 15-minute bars are required for these
+four test windows. Fold-level results and pooled trade statistics are reported.
+
 The replay does not reproduce every environment-specific RiskPolicy setting,
 re-entry cooldown, market-hours/holiday gate, or multi-pair portfolio limit.
 Set the CLI risk assumptions to match the policy you want to evaluate. It also
