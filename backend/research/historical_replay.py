@@ -42,6 +42,8 @@ class ReplayCosts:
 class ReplayConfig:
     initial_balance: float = 100.0
     risk_pct: float = 2.0
+    max_daily_loss_pct: float = 6.0
+    max_drawdown_pct: float = 12.0
     strategy_lookback: int = 120
 
     def validate(self) -> None:
@@ -49,6 +51,10 @@ class ReplayConfig:
             raise ValueError("initial_balance must be positive and finite.")
         if not math.isfinite(self.risk_pct) or not 0 < self.risk_pct <= 2.0:
             raise ValueError("risk_pct must be greater than 0 and no more than 2%.")
+        if not math.isfinite(self.max_daily_loss_pct) or not 0 < self.max_daily_loss_pct <= 100:
+            raise ValueError("max_daily_loss_pct must be between 0 and 100.")
+        if not math.isfinite(self.max_drawdown_pct) or not 0 < self.max_drawdown_pct <= 100:
+            raise ValueError("max_drawdown_pct must be between 0 and 100.")
         if self.strategy_lookback < 60:
             raise ValueError("strategy_lookback must be at least 60 candles.")
 
@@ -290,11 +296,23 @@ def run_replay(
     trades: list[dict] = []
     equity_curve = [cash]
     last_quotes = None
+    peak_equity = config.initial_balance
+    day_start_equity = config.initial_balance
+    current_utc_day = None
+    risk_gate_blocks = {"daily_loss": 0, "drawdown": 0}
 
     for index, candle in enumerate(m15):
         quotes = _quotes(candle, costs)
         last_quotes = quotes
         timestamp = candle["timestamp"]
+        utc_day = datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat()
+        if utc_day != current_utc_day:
+            if position is None:
+                day_start_equity = cash
+            else:
+                day_mark = _slipped(quotes["bid_open"], "sell", costs)
+                day_start_equity = cash + position["quantity"] * day_mark * (1.0 - costs.fee_rate)
+            current_utc_day = utc_day
 
         if position is not None:
             position["holding_bars"] += 1
@@ -305,6 +323,7 @@ def run_replay(
                 trades.append(trade)
                 position = None
                 equity_curve.append(cash)
+                peak_equity = max(peak_equity, cash)
                 continue
 
         if position is None and index >= 1:
@@ -314,6 +333,15 @@ def run_replay(
                 (entry_start_timestamp is None or timestamp >= entry_start_timestamp)
                 and (entry_end_timestamp is None or timestamp < entry_end_timestamp)
             )
+            if entry_allowed:
+                daily_loss_pct = max(0.0, (day_start_equity - cash) / day_start_equity * 100.0) if day_start_equity > 0 else 0.0
+                drawdown_pct = max(0.0, (peak_equity - cash) / peak_equity * 100.0) if peak_equity > 0 else 0.0
+                if daily_loss_pct >= config.max_daily_loss_pct:
+                    risk_gate_blocks["daily_loss"] += 1
+                    entry_allowed = False
+                if drawdown_pct >= config.max_drawdown_pct:
+                    risk_gate_blocks["drawdown"] += 1
+                    entry_allowed = False
             if entry_allowed:
                 history_15m = m15[max(0, index - config.strategy_lookback):index]
                 history_1h = _completed_hourly(h1, decision_timestamp)[-config.strategy_lookback:]
@@ -345,6 +373,7 @@ def run_replay(
                                 trades.append(trade)
                                 position = None
                                 equity_curve.append(cash)
+                                peak_equity = max(peak_equity, cash)
                                 continue
 
         if position is not None:
@@ -354,6 +383,7 @@ def run_replay(
         else:
             mark_equity = cash
         equity_curve.append(mark_equity)
+        peak_equity = max(peak_equity, mark_equity)
 
     if position is not None and last_quotes is not None:
         cash, trade = _close_position(
@@ -363,6 +393,7 @@ def run_replay(
         trades.append(trade)
         position = None
         equity_curve.append(cash)
+        peak_equity = max(peak_equity, cash)
 
     metrics = _metrics(trades, equity_curve, config.initial_balance, position)
     return {
@@ -375,6 +406,12 @@ def run_replay(
         "trade_execution": False,
         "cost_assumptions": asdict(costs),
         "risk_pct_per_trade": config.risk_pct,
+        "risk_policy_assumptions": {
+            "max_daily_loss_pct": config.max_daily_loss_pct,
+            "max_drawdown_pct": config.max_drawdown_pct,
+            "max_notional_multiple": 1.0,
+            "risk_gate_entry_blocks": risk_gate_blocks,
+        },
         "initial_balance": config.initial_balance,
         "bars": {"15m": len(m15), "1h": len(h1)},
         "metrics": metrics,
@@ -391,7 +428,7 @@ def compare_variants(
     split_fraction: float = 0.70,
 ) -> dict:
     """Compare fixed variants on full, chronological in-sample and holdout periods."""
-    if not 0.5 <= split_fraction <= 0.85:
+    if not math.isfinite(split_fraction) or not 0.5 <= split_fraction <= 0.85:
         raise ValueError("split_fraction must be between 0.50 and 0.85.")
     m15 = validate_history(candles_15m, 900, "15m")
     h1 = validate_history(candles_1h, 3600, "1h")
