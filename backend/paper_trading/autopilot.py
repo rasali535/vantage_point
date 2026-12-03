@@ -496,7 +496,9 @@ async def _mark_and_protect_positions(db, account: dict) -> tuple[dict, dict[str
         async def _fetch_price(p: str):
             try:
                 t = await _market.get_ticker(p)
-                return p, D(str(t["last"]))
+                # A long position is liquidated at the bid, not the midpoint.
+                executable_bid = t.get("bid") or t["last"]
+                return p, D(str(executable_bid))
             except Exception:
                 return p, None
 
@@ -609,9 +611,11 @@ async def _execute_momentum_signal(db, account: dict, pair: str, ticker: dict,
         return {"pair": pair, "decision": "HOLD", "reason": "Invalid portfolio allocation configuration."}
     if not exposure_limit.is_finite() or not position_limit.is_finite() or exposure_limit <= 0 or position_limit <= 0:
         return {"pair": pair, "decision": "HOLD", "reason": "Portfolio allocation limits must be positive."}
-    price = D(str(ticker["last"]))
-    if price <= 0:
-        return {"pair": pair, "decision": "HOLD", "reason": "Invalid market price."}
+    # A BUY pays the ask. The simulator then applies configured slippage on top.
+    bid = D(str(ticker.get("bid") or ticker["last"]))
+    price = D(str(ticker.get("ask") or ticker["last"]))
+    if bid <= 0 or price <= 0 or price < bid:
+        return {"pair": pair, "decision": "HOLD", "reason": "Invalid or crossed bid/ask quote."}
     from paper_trading.engine import simulation_settings
     fee, slip_bps = simulation_settings()
     entry = price * (D("1") + slip_bps / D("10000"))
