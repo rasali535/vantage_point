@@ -14,10 +14,13 @@ class PerformanceAgent:
                 and item.get("exchange_confirmed") is True
                 and item.get("realized_pnl") is not None
             )
+            # The autopilot event ledger uses status="filled" and side="SELL";
+            # the trading_ledger projection uses status="paper_filled" and
+            # lowercase sides. Accept both persisted paper schemas.
             is_paper_exit = (
-                item.get("status") == "filled"
+                item.get("status") in {"filled", "paper_filled"}
                 and item.get("execution_mode") == "paper"
-                and item.get("side") == "SELL"
+                and str(item.get("side", "")).upper() == "SELL"
                 and item.get("realized_pnl_usd") is not None
             )
             if not (is_confirmed_live_close or is_paper_exit):
