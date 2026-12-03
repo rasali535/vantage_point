@@ -321,6 +321,25 @@ def account_summary(account: dict, prices: dict[str, Any] | None = None) -> dict
     total_pnl = realized + unrealized_total
     equity_pnl_delta = _quantize((equity - initial_eq) - total_pnl, MONEY_STEP)
     total_return_pct = (total_pnl / initial_eq * D("100")) if initial_eq > 0 else D("0")
+    closed_trade_pnls: list[Decimal] = []
+    for order in account.get("orders", []):
+        if str(order.get("side", "")).upper() != "SELL" or order.get("realized_pnl_usd") is None:
+            continue
+        try:
+            closed_trade_pnls.append(dec(order.get("realized_pnl_usd"), "realized_pnl_usd"))
+        except PaperTradeError:
+            continue
+    winning_pnls = [value for value in closed_trade_pnls if value > 0]
+    losing_pnls = [value for value in closed_trade_pnls if value < 0]
+    gross_profit = sum(winning_pnls, D("0"))
+    gross_loss = -sum(losing_pnls, D("0"))
+    win_rate_pct = (
+        D(len(winning_pnls)) / D(len(closed_trade_pnls)) * D("100")
+        if closed_trade_pnls else None
+    )
+    profit_factor = gross_profit / gross_loss if gross_loss > 0 else None
+    average_win = gross_profit / D(len(winning_pnls)) if winning_pnls else None
+    average_loss = -gross_loss / D(len(losing_pnls)) if losing_pnls else None
     return {
         "mode": "paper",
         "currency": "USD",
@@ -339,6 +358,13 @@ def account_summary(account: dict, prices: dict[str, Any] | None = None) -> dict
         "unrealized_pnl": str(_quantize(unrealized_total, MONEY_STEP)),
         "total_pnl": str(_quantize(total_pnl, MONEY_STEP)),
         "total_return_pct": float(_quantize(total_return_pct, D("0.01"))),
+        "closed_trade_count": len(closed_trade_pnls),
+        "win_rate_pct": float(_quantize(win_rate_pct, D("0.01"))) if win_rate_pct is not None else None,
+        "gross_profit": str(_quantize(gross_profit, MONEY_STEP)),
+        "gross_loss": str(_quantize(gross_loss, MONEY_STEP)),
+        "profit_factor": float(_quantize(profit_factor, D("0.0001"))) if profit_factor is not None else None,
+        "average_win": str(_quantize(average_win, MONEY_STEP)) if average_win is not None else None,
+        "average_loss": str(_quantize(average_loss, MONEY_STEP)) if average_loss is not None else None,
         "order_count": len(account.get("orders", [])),
         "execution_enabled": False,
         "exchange_order_submitted": False,
