@@ -2,6 +2,7 @@
 import unittest
 
 from intelligence.quant import analyse_market, analyse_timeframe
+from routes.intelligence import _completed_candles
 
 
 def candles(count=120, slope=0.2, start=100.0, timestamp=1_700_000_000):
@@ -43,6 +44,13 @@ class QuantIntelligenceTests(unittest.TestCase):
         bad[10]["timestamp"] = bad[9]["timestamp"]
         report = analyse_timeframe(bad, "15m")
         self.assertEqual(report["status"], "invalid_data")
+
+    def test_forming_candle_is_excluded(self):
+        now = 1_700_000_000 + 120 * 900
+        data = candles(3, timestamp=1_700_000_000)
+        result = _completed_candles(data, 900, now)
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[-1]['timestamp'], data[1]['timestamp'])
 
     def test_timeframe_agreement_is_descriptive(self):
         report = analyse_market("XAU/USD", candles(slope=0.2), candles(slope=0.3))
