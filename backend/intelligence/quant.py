@@ -121,8 +121,18 @@ def analyse_timeframe(candles: list[dict], timeframe: str) -> dict:
     deviation = math.sqrt(variance)
     bollinger_width_pct = ((4.0 * deviation) / mean * 100.0) if mean else None
 
-    returns = [math.log(closes[i] / closes[i - 1]) for i in range(len(closes) - 20, len(closes))]
-    realised_vol_pct = pstdev(returns) * 100.0 if len(returns) > 1 else 0.0
+    all_returns = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes))]
+    volatility_windows = [
+        pstdev(all_returns[end - 20:end]) * 100.0
+        for end in range(20, len(all_returns) + 1)
+    ][-100:]
+    realised_vol_pct = volatility_windows[-1] if volatility_windows else 0.0
+    sorted_volatility = sorted(volatility_windows)
+    median_volatility = sorted_volatility[len(sorted_volatility) // 2] if sorted_volatility else 0.0
+    upper_volatility = sorted_volatility[min(len(sorted_volatility) - 1, int(len(sorted_volatility) * 0.75))] if sorted_volatility else 0.0
+    volatility = "high" if realised_vol_pct >= upper_volatility and realised_vol_pct > median_volatility else (
+        "low" if realised_vol_pct < median_volatility else "normal"
+    )
     atr = momentum_atr(data, 14)
     adx = _adx(data)
 
@@ -134,9 +144,6 @@ def analyse_timeframe(candles: list[dict], timeframe: str) -> dict:
     )
     regime = "trending" if strength == "strong" and direction != "mixed" else (
         "ranging" if strength == "weak" else "transitioning"
-    )
-    volatility = "high" if realised_vol_pct >= 0.5 else (
-        "normal" if realised_vol_pct >= 0.15 else "low"
     )
     return {
         "timeframe": timeframe, "status": "ready", "candles": len(data),
