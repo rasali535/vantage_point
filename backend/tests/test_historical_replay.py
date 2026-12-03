@@ -30,20 +30,20 @@ def buy_signal():
 
 class HistoricalReplayTests(unittest.TestCase):
     def test_entry_uses_next_bar_open_not_signal_close(self):
-        m15 = make_candles(80, 900)
-        h1 = make_candles(80, 3600)
+        m15 = make_candles(500, 900)
+        h1 = make_candles(150, 3600)
         with patch("research.historical_replay.evaluate_momentum", return_value=buy_signal()):
             report = run_replay("XAU/USD", m15, h1, ReplayCosts(), ReplayConfig())
         self.assertGreater(report["metrics"]["trade_count"], 0)
         first = report["trades"][0]
-        expected_ask_open = m15[50]["open"] + m15[50]["spread"] / 2
+        expected_ask_open = m15[200]["open"] + m15[200]["spread"] / 2
         self.assertAlmostEqual(first["entry_price"], expected_ask_open * 1.00005, places=6)
 
     def test_intrabar_both_hit_resolves_stop_first(self):
-        m15 = make_candles(70, 900)
-        h1 = make_candles(70, 3600)
-        m15[51]["low"] = 98.0
-        m15[51]["high"] = 103.0
+        m15 = make_candles(500, 900)
+        h1 = make_candles(150, 3600)
+        m15[201]["low"] = m15[201]["open"] - 0.5
+        m15[201]["high"] = m15[201]["close"] + 1.0
         with patch("research.historical_replay.evaluate_momentum", return_value=buy_signal()):
             report = run_replay("EUR/USD", m15, h1, ReplayCosts(), ReplayConfig())
         self.assertEqual(report["trades"][0]["exit_reason"], "stop_loss")
@@ -68,12 +68,11 @@ class HistoricalReplayTests(unittest.TestCase):
         seen_lengths = []
         def signal(history_15m, history_1h):
             seen_lengths.append(len(history_15m))
-            return buy_signal()
+            return MomentumSignal(TradeAction.HOLD, 0.0, "test hold", None, None, None)
         with patch("research.historical_replay.evaluate_momentum", side_effect=signal):
             run_replay("XAU/USD", m15, h1, ReplayCosts(), ReplayConfig())
         self.assertTrue(seen_lengths)
-        self.assertLessEqual(max(seen_lengths), 120)
-        self.assertGreaterEqual(min(seen_lengths), 50)
+        self.assertEqual(seen_lengths, list(range(1, 80)))
 
     def test_hourly_bars_are_only_visible_after_close(self):
         from research.historical_replay import _completed_hourly
