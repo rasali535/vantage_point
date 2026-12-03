@@ -9,6 +9,8 @@ import math
 from statistics import pstdev
 from typing import Any
 
+from paper_trading.momentum_strategy import _atr as momentum_atr, _ema as momentum_ema
+
 
 def _finite(value: Any) -> float:
     number = float(value)
@@ -26,16 +28,6 @@ def _ema(values: list[float], period: int) -> list[float]:
     for value in values[period:]:
         output.append(alpha * value + (1.0 - alpha) * output[-1])
     return output
-
-
-def _true_ranges(candles: list[dict]) -> list[float]:
-    ranges: list[float] = []
-    for index, candle in enumerate(candles):
-        high = _finite(candle["high"])
-        low = _finite(candle["low"])
-        previous_close = _finite(candles[index - 1]["close"]) if index else _finite(candle["close"])
-        ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
-    return ranges
 
 
 def _adx(candles: list[dict], period: int = 14) -> float | None:
@@ -114,9 +106,8 @@ def analyse_timeframe(candles: list[dict], timeframe: str) -> dict:
             "candles": len(data), "required": 60,
         }
 
-    ema20_series = _ema(closes, 20)
-    ema50_series = _ema(closes, 50)
-    ema20, ema50 = ema20_series[-1], ema50_series[-1]
+    ema20 = momentum_ema(closes, 20)
+    ema50 = momentum_ema(closes, 50)
     macd_fast, macd_slow = _ema(closes, 12), _ema(closes, 26)
     macd_line = macd_fast[-1] - macd_slow[-1]
     macd_series = [a - b for a, b in zip(macd_fast, macd_slow) if math.isfinite(a) and math.isfinite(b)]
@@ -132,8 +123,7 @@ def analyse_timeframe(candles: list[dict], timeframe: str) -> dict:
 
     returns = [math.log(closes[i] / closes[i - 1]) for i in range(len(closes) - 20, len(closes))]
     realised_vol_pct = pstdev(returns) * 100.0 if len(returns) > 1 else 0.0
-    ranges = _true_ranges(data)
-    atr = sum(ranges[-14:]) / 14.0
+    atr = momentum_atr(data, 14)
     adx = _adx(data)
 
     direction = "bullish" if ema20 > ema50 and closes[-1] > ema20 else (
