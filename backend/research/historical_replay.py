@@ -334,19 +334,27 @@ def run_replay(
                 and (entry_end_timestamp is None or timestamp < entry_end_timestamp)
             )
             if entry_allowed:
-                daily_loss_pct = max(0.0, (day_start_equity - cash) / day_start_equity * 100.0) if day_start_equity > 0 else 0.0
-                drawdown_pct = max(0.0, (peak_equity - cash) / peak_equity * 100.0) if peak_equity > 0 else 0.0
-                if daily_loss_pct >= config.max_daily_loss_pct:
-                    risk_gate_blocks["daily_loss"] += 1
-                    entry_allowed = False
-                if drawdown_pct >= config.max_drawdown_pct:
-                    risk_gate_blocks["drawdown"] += 1
-                    entry_allowed = False
-            if entry_allowed:
                 history_15m = m15[max(0, index - config.strategy_lookback):index]
                 history_1h = _completed_hourly(h1, decision_timestamp)[-config.strategy_lookback:]
                 signal = evaluate_momentum(history_15m, history_1h)
-                if signal.action == TradeAction.BUY and _candidate_allowed(variant, history_15m, history_1h):
+                research_allowed = (
+                    signal.action == TradeAction.BUY
+                    and _candidate_allowed(variant, history_15m, history_1h)
+                )
+                if research_allowed:
+                    daily_loss_pct = max(
+                        0.0, (day_start_equity - cash) / day_start_equity * 100.0
+                    ) if day_start_equity > 0 else 0.0
+                    drawdown_pct = max(
+                        0.0, (peak_equity - cash) / peak_equity * 100.0
+                    ) if peak_equity > 0 else 0.0
+                    if daily_loss_pct >= config.max_daily_loss_pct:
+                        risk_gate_blocks["daily_loss"] += 1
+                        research_allowed = False
+                    if drawdown_pct >= config.max_drawdown_pct:
+                        risk_gate_blocks["drawdown"] += 1
+                        research_allowed = False
+                if research_allowed:
                     entry_price = _slipped(quotes["ask_open"], "buy", costs)
                     stop_distance = float(signal.stop_distance or 0.0)
                     target_distance = float(signal.target_distance or 0.0)
@@ -450,9 +458,18 @@ def compare_variants(
             entry_start_timestamp=split_timestamp,
         )
         variants[variant] = {
-            "full_period": full["metrics"],
-            "in_sample": in_sample["metrics"],
-            "out_of_sample": out_of_sample["metrics"],
+            "full_period": {
+                "metrics": full["metrics"],
+                "risk_gate_entry_blocks": full["risk_policy_assumptions"]["risk_gate_entry_blocks"],
+            },
+            "in_sample": {
+                "metrics": in_sample["metrics"],
+                "risk_gate_entry_blocks": in_sample["risk_policy_assumptions"]["risk_gate_entry_blocks"],
+            },
+            "out_of_sample": {
+                "metrics": out_of_sample["metrics"],
+                "risk_gate_entry_blocks": out_of_sample["risk_policy_assumptions"]["risk_gate_entry_blocks"],
+            },
             "out_of_sample_trades": out_of_sample["trades"],
         }
     return {
@@ -460,6 +477,9 @@ def compare_variants(
         "mode": "offline_historical_replay",
         "execution_enabled": False,
         "paper_account_accessed": False,
+        "cost_assumptions": asdict(costs),
+        "risk_policy_assumptions": asdict(config),
+        "data_bars": {"15m": len(m15), "1h": len(h1)},
         "split": {
             "method": "chronological_holdout",
             "fraction_in_sample": split_fraction,
