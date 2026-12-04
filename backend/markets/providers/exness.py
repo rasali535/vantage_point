@@ -206,7 +206,7 @@ class ExnessReadOnlyClient:
         )
 
     async def get_instruments(self) -> list[str]:
-        cached = self._instruments_cache
+        cached = getattr(self, "_instruments_cache", None)
         if cached and time.monotonic() - cached[0] < 300.0:
             return list(cached[1])
         access_point = await self.discover_access_point()
