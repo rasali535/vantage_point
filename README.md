@@ -55,12 +55,11 @@ Set secrets in Vercel project environment settings, not in source files.
 | `PAPER_AUTOTRADING_MONITOR_SECONDS` | Protective exit check interval; defaults to `10` seconds |
 | `PAPER_AUTOTRADING_MIN_CONFIDENCE` | Minimum deterministic signal confidence; defaults to `0.62` |
 | `PAPER_AUTOTRADING_CANDLE_INTERVAL` | Primary candle interval in minutes; defaults to `5` |
-| `RALION_MARI_API_KEY` | Server-side Mari API key with inference permission; never expose it to the browser. |
-| `RALION_MARI_BASE_URL` | Chat model; defaults to `Qwen/Qwen3-4B-Thinking-2507:cheapest`. |
-| `RALION_MARI_TIMEOUT_SECONDS` | Hugging Face Router OpenAI-compatible endpoint. |
-| `RALION_MARI_ADVISORY_ENABLED` | Model request timeout; defaults to 20 seconds. |
-| `RALION_MARI_ADVISORY_ENABLED` | Enables recurring Qwen research notes; defaults to `false` to conserve inference credits. Model output cannot alter deterministic action or risk limits. |
-| 
+| `RALION_MARI_API_KEY` | Server-side Ralion OS Mari API key; never expose it to the browser. |
+| `RALION_MARI_BASE_URL` | Mari intelligence endpoint; defaults to `https://rasalilabs.com/ralion/api/mari/v1/intelligence`. |
+| `RALION_MARI_TIMEOUT_SECONDS` | Mari request timeout; defaults to 15 seconds. |
+| `RALION_MARI_ADVISORY_ENABLED` | Enables advisory requests for every eligible market in each autonomous paper cycle; defaults to `false`. |
+| `PAPER_AUTOTRADE_PAIRS` | Comma-separated configured FX and metals pairs; defaults to the supported 12 FX pairs and four metals. |
 
 Do not commit real values or expose them in logs. Use a least-privilege Kraken key; withdrawals must remain disabled. Do not enable private account reads until credentials have been rotated.
 
