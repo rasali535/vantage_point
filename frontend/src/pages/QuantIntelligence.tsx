@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, RefreshCw, ShieldCheck, TrendingDown, TrendingUp, Minus } from 'lucide-react';
+import { Activity, RefreshCw, ShieldCheck, TrendingDown, TrendingUp, Minus, BrainCircuit, AlertTriangle, Clock3 } from 'lucide-react';
 import { API_BASE_URL } from '../config';
 
 type FrameReport = {
@@ -38,6 +38,23 @@ type QuantPayload = {
   reports: PairReport[];
 };
 
+type MariPayload = {
+  provider: string;
+  enabled: boolean;
+  configured: boolean;
+  status: 'disabled' | 'missing_configuration' | 'awaiting_advisory' | 'available';
+  advisory_only: boolean;
+  decision_authority: boolean;
+  latest: { pair?: string; timestamp?: string; advisory: string } | null;
+};
+
+type MariAdvisory = {
+  summary?: string;
+  observations?: string[];
+  risks?: string[];
+  uncertainties?: string[];
+};
+
 const fmt = (value: number | null | undefined, digits = 2) =>
   typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : '—';
 
@@ -63,6 +80,118 @@ function FrameCard({ frame, title }: { frame?: FrameReport; title: string }) {
       <Metric name="Realised vol." value={frame.realised_volatility_pct == null ? '—' : `${fmt(frame.realised_volatility_pct, 3)}%`} />
       <Metric name="Volatility" value={label(frame.volatility_regime)} />
     </div>
+  );
+}
+
+function parseAdvisory(raw: string): MariAdvisory | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as MariAdvisory;
+  } catch {
+    // Older or non-JSON advisory text is shown as a plain research note.
+  }
+  return null;
+}
+
+function MariIntelligence() {
+  const [data, setData] = useState<MariPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const refresh = useCallback(async () => {
+    setError('');
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/trading/mari/status`);
+      if (!response.ok) throw new Error(`Mari status returned ${response.status}`);
+      setData(await response.json() as MariPayload);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Mari status is temporarily unavailable.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 15000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  const statusLabel = data?.status === 'available' ? 'ADVISORY RECEIVED'
+    : data?.status === 'awaiting_advisory' ? 'READY · AWAITING FIRST SCAN'
+    : data?.status === 'missing_configuration' ? 'CONFIGURATION REQUIRED'
+    : data?.status === 'disabled' ? 'DISABLED BY CONFIGURATION'
+    : 'CHECKING STATUS';
+  const advisory = data?.latest ? parseAdvisory(data.latest.advisory) : null;
+
+  return (
+    <section className="mf-card" style={{ borderColor: '#c7d2fe', marginBottom: 14 }}>
+      <div className="mf-section-bar" style={{ marginBottom: 12 }}>
+        <div className="mf-section-title-left">
+          <BrainCircuit size={17} />
+          <span className="mf-card-heading">MARI INTELLIGENCE · RALION OS</span>
+        </div>
+        <button type="button" className="mf-pill-action" onClick={() => void refresh()} disabled={loading}>
+          <RefreshCw size={12} style={{ marginRight: 5 }} /> {loading ? 'CHECKING' : 'REFRESH'}
+        </button>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap', marginBottom: 10 }}>
+        <span className={`quant-pill ${data?.status === 'available' ? 'ready' : 'unavailable'}`}>{statusLabel}</span>
+        <span style={{ color: 'var(--text-muted)', fontSize: 11, fontFamily: 'var(--font-mono)' }}>
+          {data?.configured ? 'Server credentials detected' : 'Server credentials not detected'}
+        </span>
+      </div>
+
+      <div className="quant-safety" style={{ marginBottom: 12 }}>
+        <ShieldCheck size={15} />
+        ADVISORY ONLY · DETERMINISTIC STRATEGY AND RISK ENGINE RETAIN FULL AUTHORITY · NO ORDER PERMISSIONS
+      </div>
+
+      {error && <div className="mf-banner err" role="alert">{error}</div>}
+      {!error && !data?.latest && (
+        <div className="quant-empty" style={{ padding: 16 }}>
+          {data?.status === 'disabled'
+            ? 'Mari advisory calls are currently disabled on the backend.'
+            : data?.status === 'missing_configuration'
+              ? 'The backend needs the Mari endpoint and server-side API key configured. No key is exposed to this dashboard.'
+              : data?.status === 'awaiting_advisory'
+                ? 'Mari is enabled and configured. Run a market scan to request the first advisory.'
+                : loading ? 'Checking the Mari connection state…' : 'No successful Mari advisory has been recorded yet.'}
+        </div>
+      )}
+
+      {data?.latest && (
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', color: 'var(--text-muted)', fontSize: 11, fontFamily: 'var(--font-mono)', marginBottom: 10 }}>
+            <span><Activity size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />{data.latest.pair || 'Market'}</span>
+            <span><Clock3 size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />{data.latest.timestamp ? new Date(data.latest.timestamp).toLocaleString() : 'Timestamp unavailable'}</span>
+          </div>
+          {advisory ? (
+            <>
+              {advisory.summary && <p style={{ fontSize: 13, lineHeight: 1.6, fontWeight: 600, margin: '0 0 12px' }}>{advisory.summary}</p>}
+              <div className="quant-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
+                {([
+                  ['OBSERVATIONS', advisory.observations],
+                  ['RISKS', advisory.risks],
+                  ['UNCERTAINTIES', advisory.uncertainties],
+                ] as [string, string[] | undefined][]).map(([heading, items]) => (
+                  <div className="quant-frame" key={heading}>
+                    <div className="quant-frame-title">{heading}</div>
+                    {items?.length ? <ul style={{ margin: 0, paddingLeft: 17, fontSize: 11, lineHeight: 1.6 }}>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <div className="quant-note">No items supplied.</div>}
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div style={{ whiteSpace: 'pre-wrap', fontSize: 12, lineHeight: 1.65 }}>{data.latest.advisory}</div>
+          )}
+        </div>
+      )}
+      <div className="quant-note" style={{ marginTop: 12 }}>
+        Connection status reflects server configuration and the latest successful advisory stored in the Boardroom. Mari research is context only; it cannot change BUY / SELL / HOLD, confidence, position sizing, stops, risk limits, or execution.
+      </div>
+    </section>
   );
 }
 
@@ -93,6 +222,7 @@ export default function QuantIntelligence() {
 
   return (
     <section className="quant-page">
+      <MariIntelligence />
       <div className="mf-card quant-heading">
         <div>
           <div className="quant-title">Quant Intelligence</div>
