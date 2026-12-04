@@ -112,7 +112,14 @@ def market_entry_block_reason(
         if now.time() < reopen:
             return f"Sunday session has not reopened (conservative reopen {reopen.strftime('%H:%M')} UTC)."
 
-    reason = _fresh_timestamp(ticker.get("timestamp"), now, 120, "Live quote")
+    # Twelve Data's paper adapter deliberately uses the latest M15 candle
+    # close as a quote proxy to conserve API credits. Its timestamp is the
+    # candle-open time, not a tick timestamp; validate it against the same
+    # 30-minute freshness ceiling as the M15 feed below. Real Exness ticks
+    # retain the stricter 120-second quote freshness requirement.
+    quote_max_age = 30 * 60 if ticker.get("source") == "twelve_data_m15_close" else 120
+    quote_label = "M15 price proxy" if quote_max_age > 120 else "Live quote"
+    reason = _fresh_timestamp(ticker.get("timestamp"), now, quote_max_age, quote_label)
     if reason:
         return reason
     if not candles_15m or not candles_1h:
