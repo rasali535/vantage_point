@@ -834,11 +834,15 @@ async def run_autopilot_cycle(db=None) -> dict:
                     "error_type": type(exc).__name__, "advisory_only": True,
                     "decision_authority": False, "execution_mode": "paper",
                 }
-                await db.mari_advisories.update_one(
-                    {"_id": record["_id"]},
-                    {"$set": {k: v for k, v in record.items() if k != "_id"}},
-                    upsert=True,
-                )
+                try:
+                    await db.mari_advisories.update_one(
+                        {"_id": record["_id"]},
+                        {"$set": {k: v for k, v in record.items() if k != "_id"}},
+                        upsert=True,
+                    )
+                except Exception as persist_exc:
+                    logger.warning("ralion_mari_failure_persist_failed pair=%s error_type=%s",
+                                   pair, type(persist_exc).__name__)
                 return {"pair": pair, "status": "failed", "attempted": True}
 
         mari_results = await asyncio.gather(*(_advise_market(item) for item in loaded))
