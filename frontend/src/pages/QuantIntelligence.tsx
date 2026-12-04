@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, RefreshCw, ShieldCheck, TrendingDown, TrendingUp, Minus, BrainCircuit, AlertTriangle, Clock3 } from 'lucide-react';
+import { Activity, RefreshCw, ShieldCheck, TrendingDown, TrendingUp, Minus, BrainCircuit, Clock3 } from 'lucide-react';
 import { API_BASE_URL } from '../config';
 
 type FrameReport = {
