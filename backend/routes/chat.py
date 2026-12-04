@@ -53,6 +53,20 @@ async def _live_market_context() -> str:
     """Fetch a bounded, read-only snapshot from Vantage Point's active market adapter."""
     pairs = list(dict.fromkeys(str(pair).strip().upper() for pair in configured_pairs() if pair))
     pairs.sort(key=lambda pair: (pair != "XAU/USD", pair))
+    supports_pair = getattr(_market, "supports_pair", None)
+    supported_pairs = [pair for pair in pairs if not callable(supports_pair) or supports_pair(pair)]
+    unavailable = [
+        {"pair": pair, "reason": "not supported by the active market-data provider"}
+        for pair in pairs if pair not in supported_pairs
+    ]
+    # Refresh the provider in one batch where supported, avoiding one network
+    # request per instrument and ensuring the chat snapshot is timely.
+    refresh = getattr(_market, "refresh_ticks", None)
+    if supported_pairs and callable(refresh):
+        try:
+            await asyncio.wait_for(refresh(supported_pairs), timeout=15.0)
+        except Exception as exc:
+            unavailable.append({"pair": "provider_batch_refresh", "reason": type(exc).__name__})
     semaphore = asyncio.Semaphore(4)
 
     async def fetch(pair: str):
@@ -66,13 +80,14 @@ async def _live_market_context() -> str:
             except Exception as exc:
                 return None, {"pair": pair, "reason": type(exc).__name__}
 
-    results = await asyncio.gather(*(fetch(pair) for pair in pairs))
+    results = await asyncio.gather(*(fetch(pair) for pair in supported_pairs))
     quotes = [row for row, _ in results if row]
-    unavailable = [reason for _, reason in results if reason]
+    unavailable.extend(reason for _, reason in results if reason)
     snapshot = {
         "as_of_utc": datetime.now(timezone.utc).isoformat(),
         "provider": "Vantage Point active market-data adapter",
         "requested_pairs": len(pairs),
+        "provider_supported_pairs": len(supported_pairs),
         "quoted_pairs": len(quotes),
         "unavailable_pairs": unavailable,
         "quotes": quotes,
