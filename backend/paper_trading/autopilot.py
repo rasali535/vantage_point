@@ -941,6 +941,11 @@ async def run_autopilot_cycle(db=None) -> dict:
         "pairs_considered": len(pairs),
         "pairs_checked": len(results),
         "market_data_pairs_checked": market_data_pairs_checked,
+        "mari_coverage": mari_coverage if not risk_blocked else {
+            "scan_id": None, "eligible": 0, "attempted": 0, "available": 0,
+            "failed": 0, "skipped": len(pairs), "skip_reason": "portfolio_risk_gate",
+            "advisory_only": True, "decision_authority": False,
+        },
         "pairs_blocked_by_risk": len(pairs) if risk_blocked else sum(
             1 for item in results if item.get("decision") == "BLOCKED"
         ),
