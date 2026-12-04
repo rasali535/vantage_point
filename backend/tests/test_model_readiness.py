@@ -16,9 +16,11 @@ class ModelReadinessTests(unittest.IsolatedAsyncioTestCase):
         ):
             result = await get_models_readiness()
 
-        self.assertEqual(result["provider"], "ralion_mari")
-        self.assertIsNone(result["chat_model"])
-        self.assertFalse(result["chat_configured"])
+        self.assertEqual(result["provider"], "Ralion OS Mari")
+        self.assertEqual(result["chat_model"], "Mari AI")
+        self.assertTrue(result["chat_configured"])
+        self.assertEqual(result["chat_provider"], "ralion_mari")
+        self.assertEqual(result["market_advisory_scope"], "all_eligible_autopilot_markets")
         self.assertTrue(result["strategy_advisory_enabled"])
         self.assertEqual(result["decision_engine"], "deterministic")
         self.assertEqual(result["risk_engine"], "deterministic_and_authoritative")

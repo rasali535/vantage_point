@@ -140,7 +140,8 @@ async def get_market_overview(pair: str = "XAU/USD", interval: int = 5):
     import asyncio
     cleaned_pair = (pair or "XAU/USD").strip().upper()
     safe_interval = interval if interval in (1, 5, 15, 30, 60) else 5
-    agent = get_kraken_agent()
+    # Use the same configured FX/metals market-data provider as the autonomous paper supervisor.
+    agent = _market
 
     async def _fetch_active():
         ticker, candles = await asyncio.gather(
@@ -206,17 +207,18 @@ async def get_models_readiness():
         os.getenv("RALION_MARI_BASE_URL", "https://rasalilabs.com/ralion/api/mari/v1/intelligence").strip()
         and os.getenv("RALION_MARI_API_KEY", "").strip()
     )
+    mari_enabled = os.getenv("RALION_MARI_ADVISORY_ENABLED", "false").lower() == "true"
     return {
-        "provider": "ralion_mari" if mari_configured else "not_configured",
-        "chat_model": None,
-        "chat_configured": False,
-        "strategy_advisory_enabled": (
-            os.getenv("RALION_MARI_ADVISORY_ENABLED", "false").lower() == "true"
-            and mari_configured
-        ),
+        "provider": "Ralion OS Mari" if mari_configured else "not_configured",
+        "chat_model": "Mari AI" if mari_configured else None,
+        "chat_configured": mari_configured,
+        "chat_provider": "ralion_mari",
+        "strategy_advisory_enabled": mari_enabled and mari_configured,
+        "market_advisory_scope": "all_eligible_autopilot_markets",
         "decision_engine": "deterministic",
         "risk_engine": "deterministic_and_authoritative",
         "execution_mode": "paper_only",
+        "live_execution_enabled": False,
     }
 
 @router.get("/ledger")

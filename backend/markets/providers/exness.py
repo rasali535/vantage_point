@@ -22,6 +22,12 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
+KNOWN_MARKET_INSTRUMENTS = {
+    "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF",
+    "EURGBP", "EURJPY", "EURCHF", "EURAUD", "EURCAD", "AUDJPY",
+    "XAUUSD", "XAGUSD", "XPTUSD", "XCUUSD",
+}
+
 logger = logging.getLogger(__name__)
 
 
@@ -98,6 +104,7 @@ class ExnessReadOnlyClient:
         self.gateway = _base_url(_required_env("EXN_DISCOVERY_BASE_URL"))
         self.private_key = _load_private_key(_required_env("EXN_PRIVATE_KEY"))
         self._access_point: str | None = None
+        self._instruments_cache: tuple[float, list[str]] | None = None
         self._request_lock = asyncio.Lock()
         self._next_request_at = 0.0
         self._rate_limited_until = 0.0
@@ -199,6 +206,9 @@ class ExnessReadOnlyClient:
         )
 
     async def get_instruments(self) -> list[str]:
+        cached = getattr(self, "_instruments_cache", None)
+        if cached and time.monotonic() - cached[0] < 300.0:
+            return list(cached[1])
         access_point = await self.discover_access_point()
         result = await self._get_json(
             access_point,
@@ -207,7 +217,8 @@ class ExnessReadOnlyClient:
         instruments = result.get("instruments")
         if not isinstance(instruments, list) or any(not isinstance(item, str) for item in instruments):
             raise ExnessAPIError("Exness returned an invalid instrument list.")
-        return instruments
+        self._instruments_cache = (time.monotonic(), list(instruments))
+        return list(instruments)
 
 
     async def get_candles(
@@ -218,8 +229,8 @@ class ExnessReadOnlyClient:
         from urllib.parse import urlencode
 
         allowed_timeframes = {"S1", "S5", "S15", "M1", "M3", "M5", "M10", "M15", "M30", "H1", "H2", "H4", "D1", "W1", "MN"}
-        if instrument not in {"XAUUSD", "EURUSD", "GBPUSD"}:
-            raise ExnessConfigurationError("Instrument is not enabled for the initial Exness market-data rollout.")
+        if instrument not in KNOWN_MARKET_INSTRUMENTS:
+            raise ExnessConfigurationError("Instrument is not in the Vantage Point FX/metals allowlist.")
         if timeframe not in allowed_timeframes:
             raise ExnessConfigurationError("Unsupported Exness candle timeframe.")
         if not 1 <= count <= 500:
@@ -237,6 +248,8 @@ class ExnessReadOnlyClient:
             "count": -count,
             "price_type": price_type,
         })
+        if instrument not in set(await self.get_instruments()):
+            raise ExnessConfigurationError("Instrument is not enabled on this Exness account.")
         access_point = await self.discover_access_point()
         result = await self._get_json(
             access_point,
@@ -252,9 +265,11 @@ class ExnessReadOnlyClient:
         import asyncio
         import websockets
 
-        allowed = {"XAUUSD", "EURUSD", "GBPUSD"}
-        if not instruments or len(instruments) > 3 or any(item not in allowed for item in instruments):
-            raise ExnessConfigurationError("Only XAUUSD, EURUSD and GBPUSD are enabled for initial tick streaming.")
+        if not instruments or len(instruments) > 20 or any(item not in KNOWN_MARKET_INSTRUMENTS for item in instruments):
+            raise ExnessConfigurationError("Requested tick instruments are not in the Vantage Point FX/metals allowlist.")
+        available = set(await self.get_instruments())
+        if any(item not in available for item in instruments):
+            raise ExnessConfigurationError("Requested tick instruments are not enabled on this Exness account.")
         access_point = await self.discover_access_point()
         path = f"/v1/server-events/accounts/{self.account_id}/ws/ticks"
         headers = self._signed_get_headers(path)

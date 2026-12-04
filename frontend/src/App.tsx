@@ -78,9 +78,9 @@ const Boardroom = ({ deliberations, loading, onRefresh }: { deliberations: any[]
 
         <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: '10px' }}>
           {[
-            { name: 'Market Intelligence', status: 'Hugging Face Qwen advisory · when configured', color: '#2563eb' },
+            { name: 'Market Intelligence', status: 'Mari AI market research · when configured', color: '#2563eb' },
             { name: 'Technical Analyst', status: 'EMA · RSI · ATR calculations', color: '#10b981' },
-            { name: 'Strategy', status: 'Deterministic signal · Qwen research advisory', color: '#2563eb' },
+            { name: 'Strategy', status: 'Deterministic signal · Mari AI advisory', color: '#2563eb' },
             { name: 'Risk Manager', status: 'Deterministic risk policy · authoritative', color: '#9a3412' },
             { name: 'Execution', status: 'Risk preflight · paper simulation gate', color: '#b45309' },
             { name: 'Performance', status: 'Confirmed closed trades only', color: '#10b981' },
@@ -558,7 +558,7 @@ const App: React.FC = () => {
             <span className="mf-footer-online">
               <i /> AGENT ONLINE
             </span>
-            <span>RESEARCH MODEL: HUGGING FACE QWEN (WHEN CONFIGURED)</span>
+            <span>RESEARCH MODEL: RALION OS MARI AI (WHEN CONFIGURED)</span>
             <span>MARKETS: FX · METALS · READ-ONLY RESEARCH</span>
             <span>RISK POLICY: {(status?.risk_policy_status || 'CONFIGURED').toUpperCase()}</span>
             <span className="mf-footer-blue">MODE: PAPER &amp; RESEARCH</span>

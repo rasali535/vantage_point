@@ -40,6 +40,7 @@ class PartialTickSnapshotTests(unittest.IsolatedAsyncioTestCase):
         client = object.__new__(ExnessReadOnlyClient)
         client.account_id = "test-account"
         client.discover_access_point = AsyncMock(return_value="https://access.example")
+        client.get_instruments = AsyncMock(return_value=["EURUSD", "GBPUSD"])
         client._signed_get_headers = lambda path: {}
 
         with patch("websockets.connect", return_value=FakeSocket()):
@@ -51,6 +52,9 @@ class PartialTickSnapshotTests(unittest.IsolatedAsyncioTestCase):
     async def test_refresh_records_freshness_only_for_received_instruments(self):
         class Client:
             requested = None
+
+            async def get_instruments(self):
+                return ["EURUSD", "GBPUSD"]
 
             async def get_ticks(self, instruments):
                 self.requested = list(instruments)

@@ -139,6 +139,7 @@ class ExnessReadOnlyTests(unittest.TestCase):
 
         candles = [{"time": f"2026-11-20T00:{i:02d}:00+00:00"} for i in range(60)]
         client.discover_access_point = AsyncMock(return_value="https://access.example")
+        client.get_instruments = AsyncMock(return_value=["EURUSD"])
         client._get_json = AsyncMock(return_value={"candles": candles})
         before = datetime.now(timezone.utc)
         result = asyncio.run(client.get_candles("EURUSD", "M15", 100))

@@ -165,61 +165,7 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
         return;
       }
 
-      // Fallback: direct Kraken public REST for Forex & Crypto
-      const [tickerRes, ohlcRes] = await Promise.all([
-        fetch(`https://api.kraken.com/0/public/Ticker?pair=${encoded}&assetVersion=1`),
-        fetch(`https://api.kraken.com/0/public/OHLC?pair=${encoded}&interval=${targetInterval}&assetVersion=1`),
-      ]);
-      const tickerJson = await tickerRes.json();
-      const ohlcJson = await ohlcRes.json();
-
-      if (tickerJson?.error?.length) {
-        throw new Error(tickerJson.error.join(', '));
-      }
-      const rawTicker = tickerJson?.result ? (Object.values(tickerJson.result)[0] as any) : null;
-      if (rawTicker) {
-        const last = parseFloat((rawTicker.c || [0])[0]);
-        const open24h = parseFloat(rawTicker.o || 0);
-        const ask = parseFloat((rawTicker.a || [0])[0]);
-        const bid = parseFloat((rawTicker.b || [0])[0]);
-        const high24h = parseFloat((rawTicker.h || [0, 0])[1]);
-        const low24h = parseFloat((rawTicker.l || [0, 0])[1]);
-        const volume24h = parseFloat((rawTicker.v || [0, 0])[1]);
-        const changeUsd = open24h > 0 ? last - open24h : 0;
-        const changePct = open24h > 0 ? ((last - open24h) / open24h) * 100 : 0;
-        setTicker({
-          pair: targetPair,
-          ask,
-          bid,
-          last,
-          high24h,
-          low24h,
-          volume24h,
-          open24h,
-          changeUsd,
-          changePct,
-        });
-      }
-
-      if (ohlcJson?.result) {
-        const candleArr = Object.entries(ohlcJson.result).find(([k]) => k !== 'last')?.[1];
-        if (Array.isArray(candleArr)) {
-          const parsed: KrakenCandle[] = candleArr
-            .slice(-32)
-            .map((c: any) => ({
-              timestamp: Number(c[0]),
-              open: parseFloat(c[1]),
-              high: parseFloat(c[2]),
-              low: parseFloat(c[3]),
-              close: parseFloat(c[4]),
-              vwap: parseFloat(c[5]),
-              volume: parseFloat(c[6]),
-            }))
-            .filter((c) => c.close > 0);
-          setCandles(parsed);
-        }
-      }
-      setCountdown(15);
+      throw new Error('Configured FX/metals market feed is unavailable.');
     } catch (err: any) {
       setPulseError(err?.message || 'Live market feed temporarily unreachable');
     } finally {
@@ -639,10 +585,10 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
             ))}
           </div>
           <div className="mf-scroll-strip">
-            <span className="mf-eyebrow-text" style={{ marginRight: '2px', flexShrink: 0 }}>SCALP TIMEFRAME:</span>
+            <span className="mf-eyebrow-text" style={{ marginRight: '2px', flexShrink: 0 }}>CHART TIMEFRAME:</span>
             {([
-              { tf: 1, label: '⚡ 1M SCALP' },
-              { tf: 5, label: '⚡ 5M SCALP' },
+              { tf: 1, label: '1M VIEW' },
+              { tf: 5, label: '5M VIEW' },
               { tf: 15, label: '15M' },
               { tf: 60, label: '1H' },
             ] as const).map((item) => (
@@ -705,10 +651,10 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
           <div className="mf-hero-left">
             <div className="mf-eyebrow-row">
               <span className="mf-dot mf-dot-green" />
-              <span className="mf-eyebrow-text">OPTIONAL HUGGING FACE QWEN RESEARCH · {inferCategory(pair)} TELEMETRY</span>
-              <span className="mf-tag-outline">{pair} · {timeframe === 60 ? '1H' : `${timeframe}M SCALP`}</span>
+              <span className="mf-eyebrow-text">MARI AI MARKET RESEARCH · {inferCategory(pair)} TELEMETRY</span>
+              <span className="mf-tag-outline">{pair} · {timeframe === 60 ? '1H' : `${timeframe}M VIEW`}</span>
               <span className="mf-tag-outline">● {inferCategory(pair)}</span>
-              <span className="mf-tag-outline" style={{ color: '#9a3412', borderColor: '#fed7aa', background: '#fff7ed' }}>⚡ 1M/5M SCALPER</span>
+              <span className="mf-tag-outline" style={{ color: '#9a3412', borderColor: '#fed7aa', background: '#fff7ed' }}>15M/1H MULTI-MARKET BOT</span>
             </div>
 
             <div className="mf-hero-big-number">{primaryDisplayValue}</div>
@@ -1531,12 +1477,12 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
       </section>
 
       {/* =====================================================================
-          BAND 4: HOURLY PULSE (LIVE KRAKEN TICKER, ORDER BOOK L2 & PRICE CHART)
+          MARKET PULSE (CONFIGURED PROVIDER, ORDER BOOK & PRICE CHART)
           ===================================================================== */}
       <section className="mf-card">
         <div className="mf-pulse-toprow">
           <div className="mf-pulse-title-group">
-            <h2 className="mf-pulse-heading">{pair} {timeframe === 60 ? '1H' : `${timeframe}m Scalp`} Pulse</h2>
+            <h2 className="mf-pulse-heading">{pair} {timeframe === 60 ? '1H' : `${timeframe}m`} Market Pulse</h2>
             <span className="mf-pill-live-sm">● LIVE {timeframe === 60 ? '1H' : `${timeframe}M`}</span>
             <span className="mf-tag-outline">Round {allDeliberations.length + candles.length}</span>
             <span
@@ -1820,11 +1766,11 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
               onClick={onRunScan}
               disabled={scanning}
             >
-              {scanning ? 'RUNNING 6-AGENT SCAN…' : `RUN 6-AGENT SCAN (${pair})`}
+              {scanning ? 'RUNNING 6-AGENT SCAN…' : `ANALYSE SELECTED MARKET (${pair})`}
             </button>
             <div className="mf-terra-floating-pill">
               <span className="mf-dot mf-dot-amber" />
-              OPTIONAL HUGGING FACE QWEN RESEARCH · SIX-AGENT CORE
+              MARI AI MARKET RESEARCH · SIX-AGENT CORE
             </div>
           </div>
         </div>
