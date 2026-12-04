@@ -98,6 +98,7 @@ class ExnessReadOnlyClient:
         self.gateway = _base_url(_required_env("EXN_DISCOVERY_BASE_URL"))
         self.private_key = _load_private_key(_required_env("EXN_PRIVATE_KEY"))
         self._access_point: str | None = None
+        self._instruments_cache: tuple[float, list[str]] | None = None
         self._request_lock = asyncio.Lock()
         self._next_request_at = 0.0
         self._rate_limited_until = 0.0
@@ -199,6 +200,9 @@ class ExnessReadOnlyClient:
         )
 
     async def get_instruments(self) -> list[str]:
+        cached = self._instruments_cache
+        if cached and time.monotonic() - cached[0] < 300.0:
+            return list(cached[1])
         access_point = await self.discover_access_point()
         result = await self._get_json(
             access_point,
@@ -207,7 +211,8 @@ class ExnessReadOnlyClient:
         instruments = result.get("instruments")
         if not isinstance(instruments, list) or any(not isinstance(item, str) for item in instruments):
             raise ExnessAPIError("Exness returned an invalid instrument list.")
-        return instruments
+        self._instruments_cache = (time.monotonic(), list(instruments))
+        return list(instruments)
 
 
     async def get_candles(
