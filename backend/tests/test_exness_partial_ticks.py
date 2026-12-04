@@ -52,6 +52,9 @@ class PartialTickSnapshotTests(unittest.IsolatedAsyncioTestCase):
         class Client:
             requested = None
 
+            async def get_instruments(self):
+                return ["EURUSD", "GBPUSD"]
+
             async def get_ticks(self, instruments):
                 self.requested = list(instruments)
                 return [{
