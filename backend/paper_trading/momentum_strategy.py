@@ -142,7 +142,7 @@ def evaluate_momentum(candles_15m: list[dict], candles_1h: list[dict]) -> Moment
         return MomentumSignal(TradeAction.HOLD, 0.0, "M15 directional strength is weak or sellers dominate (+DI/-DI filter).", atr, None, None)
     extension_atr = (price - ema20_15) / atr
     if extension_atr > 2.0:
-        return MomentumSignal(TradeAction.HOLD, 0.0, "Price is extended above M15 EMA20; wait for a controlled pullback.", atr, None, None)
+        return MomentumSignal(TradeAction.HOLD, 0.0, "Price is overextended above M15 EMA20; wait for a controlled pullback.", atr, None, None)
 
     stop_distance = atr * 1.5
     target_distance = stop_distance * 2.0
