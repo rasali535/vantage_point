@@ -9,10 +9,10 @@ class ModelReadinessTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(
             "os.environ",
             {
-                "RALION_MARI_BASE_URL": "https://example.invalid/api/mari",
                 "RALION_MARI_API_KEY": "test-only-key",
                 "RALION_MARI_ADVISORY_ENABLED": "true",
             },
+            clear=True,
         ):
             result = await get_models_readiness()
 
