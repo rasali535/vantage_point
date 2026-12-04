@@ -1,0 +1,85 @@
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from agents.ralion_mari_client import RalionMariClient, RalionMariNotConfigured
+
+
+class _Response:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+class RalionMariClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_client_sends_bearer_key_and_json_advisory_request(self):
+        client = RalionMariClient()
+        client.url = "https://example.test/intelligence"
+        client.api_key = "test-secret"
+        response = _Response({"success": True, "answer": '{"summary":"Volatility elevated"}'})
+        post = AsyncMock(return_value=response)
+
+        class FakeAsyncClient:
+            def __init__(self, timeout):
+                self.timeout = timeout
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                return await post(*args, **kwargs)
+
+        with patch("agents.ralion_mari_client.httpx.AsyncClient", FakeAsyncClient):
+            result = await client.analyse(
+                pair="XAU/USD", ticker={"last": 2000}, market={"summary": "market"},
+                technical={"trend": "uptrend"}, risk={"warnings": []},
+                deterministic_proposal={"action": "BUY", "confidence": 0.7},
+                performance={"status": "insufficient_closed_history"},
+            )
+
+        self.assertEqual(result, '{"summary":"Volatility elevated"}')
+        args, kwargs = post.await_args
+        self.assertEqual(args[0], "https://example.test/intelligence")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer test-secret")
+        self.assertEqual(kwargs["json"]["responseFormat"], "json")
+        self.assertIn("Do not issue BUY, SELL, HOLD", kwargs["json"]["query"])
+
+    async def test_client_rejects_unsuccessful_response(self):
+        client = RalionMariClient()
+        client.url = "https://example.test/intelligence"
+        client.api_key = "test-secret"
+
+        class FakeAsyncClient:
+            def __init__(self, timeout): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def post(self, *args, **kwargs):
+                return _Response({"success": False, "error": "unauthorized"})
+
+        with patch("agents.ralion_mari_client.httpx.AsyncClient", FakeAsyncClient):
+            with self.assertRaisesRegex(RuntimeError, "unsuccessful"):
+                await client.analyse(
+                    pair="XAU/USD", ticker={}, market={}, technical={}, risk={},
+                    deterministic_proposal={}, performance={},
+                )
+
+    async def test_client_requires_server_side_credentials(self):
+        client = RalionMariClient()
+        client.url = ""
+        client.api_key = ""
+        with self.assertRaises(RalionMariNotConfigured):
+            await client.analyse(
+                pair="XAU/USD", ticker={}, market={}, technical={}, risk={},
+                deterministic_proposal={}, performance={},
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
