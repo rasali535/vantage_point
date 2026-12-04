@@ -22,6 +22,12 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
+KNOWN_MARKET_INSTRUMENTS = {
+    "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF",
+    "EURGBP", "EURJPY", "EURCHF", "EURAUD", "EURCAD", "AUDJPY",
+    "XAUUSD", "XAGUSD", "XPTUSD", "XCUUSD",
+}
+
 logger = logging.getLogger(__name__)
 
 
