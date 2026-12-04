@@ -595,7 +595,7 @@ async def _execute_momentum_signal(db, account: dict, pair: str, ticker: dict,
     signal = evaluate_momentum(candles_15m, candles_1h)
     if signal.action != TradeAction.BUY:
         return {"pair": pair, "decision": "HOLD", "reason": signal.rationale, "timeframe": "15m+1h"}
-    floor = D(os.getenv("PAPER_AUTOTRADING_MIN_CONFIDENCE", "0.65"))
+    floor = D(os.getenv("PAPER_AUTOTRADING_MIN_CONFIDENCE", "0.60"))
     if not D("0.5") <= floor <= D("1") or D(str(signal.confidence)) < floor:
         return {"pair": pair, "decision": "HOLD", "reason": "Momentum confidence threshold not met."}
     if signal.stop_distance is None or signal.target_distance is None:
