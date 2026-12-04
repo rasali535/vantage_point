@@ -138,7 +138,7 @@ const PaperTrading: React.FC = () => {
   const [diagnostics, setDiagnostics] = useState<PaperDiagnostics | null>(null);
   const [latestAnalysis, setLatestAnalysis] = useState<LatestAnalysis | null>(null);
   const [utcNow, setUtcNow] = useState('');
-  const [pair, setPair] = useState('EUR/USD');
+  const [pair, setPair] = useState('XAU/USD');
   const [candleInterval, setCandleInterval] = useState(5);
   const [candles, setCandles] = useState<Candle[]>([]);
   const [marketPrice, setMarketPrice] = useState<number | undefined>();
