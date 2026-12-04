@@ -53,6 +53,20 @@ async def get_mari_status():
             "status": status,
             "advisory": latest_market_advisory.get("advisory"),
         }
+        scan_id = latest_market_advisory.get("scan_id")
+        if scan_id:
+            scan_records = await db.mari_advisories.find(
+                {"scan_id": scan_id}
+            ).sort("pair", 1).to_list(length=25)
+            result["market_advisories"] = [
+                {
+                    "pair": item.get("pair"),
+                    "timestamp": item.get("timestamp"),
+                    "status": item.get("status"),
+                    "advisory": item.get("advisory"),
+                }
+                for item in scan_records
+            ]
         return result
 
     # Backward-compatible fallback for manual /scan advisories created before
