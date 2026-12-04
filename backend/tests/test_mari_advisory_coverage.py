@@ -21,6 +21,7 @@ class _Database:
 class MariAdvisoryCoverageTests(unittest.IsolatedAsyncioTestCase):
     async def test_each_market_is_persisted_under_its_own_scan_and_pair(self):
         db = _Database()
+        proposal = {"action": "HOLD", "confidence": 0.5}
         analyse = AsyncMock(side_effect=[
             '{"summary":"EUR research"}',
             '{"summary":"GBP research"}',
@@ -39,12 +40,13 @@ class MariAdvisoryCoverageTests(unittest.IsolatedAsyncioTestCase):
                     market={"timeframes": ["15m", "1h"]},
                     technical={"action": "HOLD"},
                     risk={"authoritative": True},
-                    deterministic_proposal={"action": "HOLD", "confidence": 0.5},
+                    deterministic_proposal=proposal,
                     performance={"sample_size": 0},
                 )
                 for pair in ("EUR/USD", "GBP/USD", "XAU/USD")
             ])
 
+        self.assertEqual(proposal, {"action": "HOLD", "confidence": 0.5})
         self.assertEqual(analyse.await_count, 3)
         self.assertEqual({item["status"] for item in results}, {"available"})
         self.assertEqual(
