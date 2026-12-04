@@ -28,45 +28,51 @@ async def get_mari_status():
 
     db = await get_database()
 
-    # Autopilot advisories are stored per pair and per scan cycle. Do not infer
-    # multi-market coverage from a single latest Boardroom rationale.
-    latest_market_advisory = await db.mari_advisories.find_one(
-        {},
-        sort=[("timestamp", -1)],
-    )
+    # Autopilot advisories are stored per pair and per scan cycle. Derive the
+    # global status from the latest cycle, not whichever concurrent request
+    # happened to finish last.
     latest_run = await db.paper_autopilot_runs.find_one(
         {"mari_coverage": {"$exists": True}},
         sort=[("timestamp", -1)],
     )
-    if latest_run:
-        result["autopilot_coverage"] = latest_run.get("mari_coverage")
+    coverage = (latest_run or {}).get("mari_coverage")
+    if coverage:
+        result["autopilot_coverage"] = coverage
 
-    if latest_market_advisory:
-        status = latest_market_advisory.get("status", "unknown")
-        result["status"] = "available" if status == "available" else (
-            "advisory_failed" if status == "failed" else status
-        )
+    scan_id = (coverage or {}).get("scan_id")
+    scan_records = []
+    if scan_id:
+        scan_records = await db.mari_advisories.find(
+            {"scan_id": scan_id}
+        ).sort("pair", 1).to_list(length=25)
+
+    if scan_records:
+        available_records = [item for item in scan_records if item.get("status") == "available"]
+        latest_market_advisory = available_records[0] if available_records else scan_records[0]
+        status = "available" if available_records else "advisory_failed"
+        result["status"] = status
         result["latest"] = {
             "pair": latest_market_advisory.get("pair"),
             "timestamp": latest_market_advisory.get("timestamp"),
             "scan_id": latest_market_advisory.get("scan_id"),
-            "status": status,
+            "status": latest_market_advisory.get("status"),
             "advisory": latest_market_advisory.get("advisory"),
         }
-        scan_id = latest_market_advisory.get("scan_id")
-        if scan_id:
-            scan_records = await db.mari_advisories.find(
-                {"scan_id": scan_id}
-            ).sort("pair", 1).to_list(length=25)
-            result["market_advisories"] = [
-                {
-                    "pair": item.get("pair"),
-                    "timestamp": item.get("timestamp"),
-                    "status": item.get("status"),
-                    "advisory": item.get("advisory"),
-                }
-                for item in scan_records
-            ]
+        result["market_advisories"] = [
+            {
+                "pair": item.get("pair"),
+                "timestamp": item.get("timestamp"),
+                "status": item.get("status"),
+                "advisory": item.get("advisory"),
+            }
+            for item in scan_records
+        ]
+        return result
+
+    # A completed scan can legitimately have zero eligible markets (for
+    # example, a portfolio risk lock or provider-wide data outage).
+    if coverage and not scan_id:
+        result["status"] = "awaiting_advisory"
         return result
 
     # Backward-compatible fallback for manual /scan advisories created before
