@@ -14,9 +14,9 @@ const TradingView = ({ autoStartScan, onScanStarted }: TradingViewProps) => {
   const [lastDecision, setLastDecision] = useState<any>(null);
   const [pair, setPair] = useState('XAU/USD');
   const majorPairs = [
+    'XAU/USD', 'XAG/USD', 'XPT/USD', 'XCU/USD',
     'EUR/USD', 'GBP/USD', 'USD/JPY', 'AUD/USD', 'USD/CAD', 'USD/CHF',
     'EUR/GBP', 'EUR/JPY', 'EUR/CHF', 'EUR/AUD', 'EUR/CAD', 'AUD/JPY',
-    'XAU/USD', 'XAG/USD', 'XPT/USD', 'XCU/USD',
     'SPX500/USD', 'NAS100/USD', 'US30/USD', 'UK100/USD', 'GER40/USD', 'JPN225/USD',
     'BTC/USD', 'ETH/USD', 'SOL/USD', 'XRP/USD', 'ADA/USD', 'DOGE/USD', 'LTC/USD', 'LINK/USD', 'DOT/USD', 'BCH/USD'
   ];
