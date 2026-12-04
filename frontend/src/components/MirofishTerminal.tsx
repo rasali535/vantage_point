@@ -65,6 +65,10 @@ const fmtSignedUsd = (val: number | null | undefined, decimals?: number) => {
 };
 
 const QUICK_PAIRS: Array<{ pair: string; label: string; category: 'forex' | 'metals' | 'indices' | 'crypto' }> = [
+  { pair: 'XAU/USD', label: 'XAU/USD · GOLD', category: 'metals' },
+  { pair: 'XAG/USD', label: 'XAG/USD · SILVER', category: 'metals' },
+  { pair: 'XPT/USD', label: 'XPT/USD · PLATINUM', category: 'metals' },
+  { pair: 'XCU/USD', label: 'XCU/USD · COPPER', category: 'metals' },
   { pair: 'EUR/USD', label: 'EUR/USD', category: 'forex' },
   { pair: 'GBP/USD', label: 'GBP/USD', category: 'forex' },
   { pair: 'USD/JPY', label: 'USD/JPY', category: 'forex' },
@@ -73,7 +77,6 @@ const QUICK_PAIRS: Array<{ pair: string; label: string; category: 'forex' | 'met
   { pair: 'USD/CHF', label: 'USD/CHF', category: 'forex' },
   { pair: 'EUR/GBP', label: 'EUR/GBP', category: 'forex' },
   { pair: 'EUR/JPY', label: 'EUR/JPY', category: 'forex' },
-  { pair: 'XAU/USD', label: 'XAU/USD · GOLD', category: 'metals' },
   { pair: 'XAG/USD', label: 'XAG/USD · SILVER', category: 'metals' },
   { pair: 'XPT/USD', label: 'XPT/USD · PLATINUM', category: 'metals' },
   { pair: 'XCU/USD', label: 'XCU/USD · COPPER', category: 'metals' },
