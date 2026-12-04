@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
 import { MessageSquare, Send, X, Bot, User, Loader2, Minimize2, Maximize2 } from 'lucide-react';
-import axios from 'axios';
 import { API_BASE_URL } from '../config';
 
 interface Message {
@@ -13,7 +12,7 @@ const ChatBot = () => {
   const [isMinimized, setIsMinimized] = useState(false);
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<Message[]>([
-    { role: 'assistant', content: 'Hello! I am the Ras Ali AI Trader assistant. Ask me about crypto markets, strategy analysis, or risk controls.' }
+    { role: 'assistant', content: 'Hello! I'm Mari AI, Vantage Point's market research assistant. Ask me about FX, metals, market analysis, or risk controls.' }
   ]);
   const [isLoading, setIsLoading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -35,14 +34,17 @@ const ChatBot = () => {
     setIsLoading(true);
 
     try {
-      const response = await axios.post(`${API_BASE_URL}/api/chat`, {
-        messages: newMessages
+      const response = await fetch(`${API_BASE_URL}/api/chat/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: newMessages }),
       });
-
-      setMessages([...newMessages, { role: 'assistant', content: response.data.reply }]);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || `Mari AI returned ${response.status}`);
+      setMessages([...newMessages, { role: 'assistant', content: data.reply }]);
     } catch (error) {
       console.error('Chat error:', error);
-      setMessages([...newMessages, { role: 'assistant', content: 'Sorry, I am having trouble connecting to Hugging Face. Check the model configuration and try again.' }]);
+      setMessages([...newMessages, { role: 'assistant', content: 'Mari AI is temporarily unavailable. Please try again shortly.' }]);
     } finally {
       setIsLoading(false);
     }
@@ -106,7 +108,7 @@ const ChatBot = () => {
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
           <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: 'var(--success)', boxShadow: '0 0 10px var(--success)' }}></div>
-          <span style={{ fontWeight: 600 }}>Ras Ali Assistant</span>
+          <span style={{ fontWeight: 600 }}>Mari AI · Vantage Point</span>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem' }}>
           <button onClick={() => setIsMinimized(!isMinimized)} className="btn-icon">
@@ -183,7 +185,7 @@ const ChatBot = () => {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyPress={(e) => e.key === 'Enter' && handleSend()}
-                placeholder="Ask about crypto markets, analysis, or risk..."
+                placeholder="Ask Mari about FX, metals, analysis, or risk..."
                 style={{
                   width: '100%',
                   padding: '0.75rem 3rem 0.75rem 1rem',
