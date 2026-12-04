@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pymongo.errors import PyMongoError
 
 import routes.trading
+import routes.mari
 import routes.intelligence
 import routes.chat
 import routes.exness
@@ -90,6 +91,7 @@ app.add_middleware(
 )
 
 app.include_router(routes.trading.router, prefix="/api/trading", tags=["Trading"])
+app.include_router(routes.mari.router, prefix="/api/trading/mari", tags=["Mari Intelligence"])
 app.include_router(routes.intelligence.router, prefix="/api/trading/intelligence", tags=["Quant Intelligence"])
 app.include_router(routes.chat.router, prefix="/api/chat", tags=["Chat"])
 app.include_router(routes.exness.router, prefix="/api/exness", tags=["Exness Read Only"])
