@@ -68,7 +68,7 @@ class ExnessPaperMarketDataTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ExnessPaperMarketData.supports_pair("XAU/USD"))
         self.assertTrue(ExnessPaperMarketData.supports_pair("EUR/USD"))
         self.assertTrue(ExnessPaperMarketData.supports_pair("GBP/USD"))
-        self.assertFalse(ExnessPaperMarketData.supports_pair("USD/JPY"))
+        self.assertTrue(ExnessPaperMarketData.supports_pair("USD/JPY"))
         self.assertFalse(ExnessPaperMarketData.supports_pair("BTC/USD"))
 
     async def test_fails_closed_for_symbols_outside_fx_and_metals_allowlist(self):
