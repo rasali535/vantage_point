@@ -10,7 +10,7 @@ def trending_candles(count=90, start=100.0, slope=0.08):
     data = []
     for i in range(count):
         close = start + slope * i + 0.12 * math.sin(i * 0.55)
-        data.append({"open": close - 0.04, "high": close + 0.18, "low": close - 0.18, "close": close})
+        data.append({"open": close - 0.04, "high": close + 0.4, "low": close - 0.4, "close": close})
     return data
 
 
