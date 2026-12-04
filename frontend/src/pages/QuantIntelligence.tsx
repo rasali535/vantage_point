@@ -128,6 +128,7 @@ function MariIntelligence() {
   }, [refresh]);
 
   const statusLabel = data?.status === 'available' ? 'ADVISORY RECEIVED'
+    : data?.status === 'advisory_failed' ? 'LATEST ADVISORY FAILED'
     : data?.status === 'awaiting_advisory' ? 'READY · AWAITING FIRST SCAN'
     : data?.status === 'missing_configuration' ? 'CONFIGURATION REQUIRED'
     : data?.status === 'disabled' ? 'DISABLED BY CONFIGURATION'
