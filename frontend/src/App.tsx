@@ -168,7 +168,7 @@ const App: React.FC = () => {
   const [status, setStatus] = useState<any>(null);
   const [deliberations, setDeliberations] = useState<any[]>([]);
   const [boardroomLoading, setBoardroomLoading] = useState(true);
-  const [pair, setPair] = useState('EUR/USD');
+  const [pair, setPair] = useState('XAU/USD');
   const [scanning, setScanning] = useState(false);
   const [lastScanDecision, setLastScanDecision] = useState<any>(null);
   const [scanBanner, setScanBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
