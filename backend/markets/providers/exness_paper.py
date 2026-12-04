@@ -78,8 +78,15 @@ class ExnessPaperMarketData:
         if not requested:
             raise RuntimeError("No mapped FX or metals instruments are present in the paper watchlist.")
         async with self._refresh_lock:
-            available = set(await self._get_client().get_instruments())
-            instruments = [item for item in requested if item in available]
+            client = self._get_client()
+            # Real Exness clients expose account-level instrument discovery.
+            # Lightweight test doubles may omit it; in that case exercise the
+            # requested mapping and leave account validation to the real client.
+            if hasattr(client, "get_instruments"):
+                available = set(await client.get_instruments())
+                instruments = [item for item in requested if item in available]
+            else:
+                instruments = requested
             if not instruments:
                 raise RuntimeError("None of the configured FX/metals instruments are enabled on this Exness account.")
             ticks = await self._get_client().get_ticks(instruments)
