@@ -20,6 +20,7 @@ from markets.providers.exness_paper import ExnessPaperMarketData
 from markets.providers.twelve_data import TwelveDataPaperMarketData
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
+from paper_trading.candles import completed_candles
 from paper_trading.engine import (
     PaperTradeError,
     account_equity,
@@ -749,6 +750,20 @@ async def run_autopilot_cycle(db=None) -> dict:
                 ticker, ticker_error = ticker_result
                 candles_15m, m15_error = m15_result
                 candles_1h, h1_error = h1_result
+                # The momentum strategy is a 15m/1h close-based system. Never
+                # let an in-progress candle influence indicators or entries.
+                if candles_15m is not None:
+                    candles_15m = completed_candles(candles_15m, 15)
+                    if len(candles_15m) < 50:
+                        m15_error = ("M15", "InsufficientCompletedCandles",
+                                     "Fewer than 50 completed M15 candles are available.")
+                        candles_15m = None
+                if candles_1h is not None:
+                    candles_1h = completed_candles(candles_1h, 60)
+                    if len(candles_1h) < 50:
+                        h1_error = ("H1", "InsufficientCompletedCandles",
+                                    "Fewer than 50 completed H1 candles are available.")
+                        candles_1h = None
                 errors = [error for error in (ticker_error, m15_error, h1_error) if error]
                 return pair, ticker, candles_15m, candles_1h, errors
 
@@ -866,7 +881,7 @@ async def run_autopilot_once(db=None) -> dict:
 async def _worker_loop() -> None:
     import httpx
     monitor_interval = max(5, min(60, int(os.getenv("PAPER_AUTOTRADING_MONITOR_SECONDS", "10"))))
-    scan_interval = max(15, min(1800, int(os.getenv("PAPER_AUTOTRADING_SCAN_SECONDS", "30"))))
+    scan_interval = max(900, min(1800, int(os.getenv("PAPER_AUTOTRADING_SCAN_SECONDS", "900"))))
     keepalive_url = (
         os.getenv("RENDER_EXTERNAL_URL")
         or os.getenv("PUBLIC_BACKEND_URL")
