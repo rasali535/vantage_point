@@ -27,6 +27,36 @@ async def get_mari_status():
         return result
 
     db = await get_database()
+
+    # Autopilot advisories are stored per pair and per scan cycle. Do not infer
+    # multi-market coverage from a single latest Boardroom rationale.
+    latest_market_advisory = await db.mari_advisories.find_one(
+        {},
+        sort=[("timestamp", -1)],
+    )
+    latest_run = await db.paper_autopilot_runs.find_one(
+        {"mari_coverage": {"$exists": True}},
+        sort=[("timestamp", -1)],
+    )
+    if latest_run:
+        result["autopilot_coverage"] = latest_run.get("mari_coverage")
+
+    if latest_market_advisory:
+        status = latest_market_advisory.get("status", "unknown")
+        result["status"] = "available" if status == "available" else (
+            "advisory_failed" if status == "failed" else status
+        )
+        result["latest"] = {
+            "pair": latest_market_advisory.get("pair"),
+            "timestamp": latest_market_advisory.get("timestamp"),
+            "scan_id": latest_market_advisory.get("scan_id"),
+            "status": status,
+            "advisory": latest_market_advisory.get("advisory"),
+        }
+        return result
+
+    # Backward-compatible fallback for manual /scan advisories created before
+    # per-market autopilot persistence was introduced.
     latest = await db.boardroom_history.find_one(
         {"strategy.rationale": {"$regex": "Ralion OS Mari research"}},
         sort=[("timestamp", -1)],
@@ -45,5 +75,6 @@ async def get_mari_status():
         "pair": latest.get("pair"),
         "timestamp": latest.get("timestamp"),
         "advisory": advisory,
+        "source": "manual_scan",
     }
     return result
