@@ -1,11 +1,13 @@
-"""Momentum strategy rules for medium-duration paper positions.
+"""Quality-filtered momentum signals for medium-duration paper positions.
 
-This module is intentionally pure: it proposes signals from candle series and does
-not place orders, modify account state, or bypass portfolio risk controls.
+Pure signal evaluation only: no orders, account mutation, or risk-control bypass.
+The simulator remains spot/long-only; bearish conditions are explicit HOLDs.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+
 from agents.contracts import TradeAction
 
 
@@ -41,13 +43,62 @@ def _atr(candles: list[dict], period: int = 14) -> float | None:
     return sum(ranges) / len(ranges)
 
 
+def _directional_strength(candles: list[dict], period: int = 14) -> tuple[float, float, float] | None:
+    """Return Wilder ADX, +DI and -DI using completed OHLC candles."""
+    if len(candles) < (period * 2 + 1):
+        return None
+    true_ranges: list[float] = []
+    plus_moves: list[float] = []
+    minus_moves: list[float] = []
+    for i in range(1, len(candles)):
+        current, previous = candles[i], candles[i - 1]
+        high, low = float(current["high"]), float(current["low"])
+        previous_close = float(previous["close"])
+        up_move = high - float(previous["high"])
+        down_move = float(previous["low"]) - low
+        true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
+        plus_moves.append(up_move if up_move > down_move and up_move > 0 else 0.0)
+        minus_moves.append(down_move if down_move > up_move and down_move > 0 else 0.0)
+
+    tr_smooth = sum(true_ranges[:period])
+    plus_smooth = sum(plus_moves[:period])
+    minus_smooth = sum(minus_moves[:period])
+    dx_values: list[float] = []
+
+    def directional_index() -> tuple[float, float, float]:
+        if tr_smooth <= 0:
+            return 0.0, 0.0, 0.0
+        plus_di = 100.0 * plus_smooth / tr_smooth
+        minus_di = 100.0 * minus_smooth / tr_smooth
+        denominator = plus_di + minus_di
+        dx = 100.0 * abs(plus_di - minus_di) / denominator if denominator else 0.0
+        return dx, plus_di, minus_di
+
+    dx, _, _ = directional_index()
+    dx_values.append(dx)
+    for i in range(period, len(true_ranges)):
+        tr_smooth = tr_smooth - tr_smooth / period + true_ranges[i]
+        plus_smooth = plus_smooth - plus_smooth / period + plus_moves[i]
+        minus_smooth = minus_smooth - minus_smooth / period + minus_moves[i]
+        dx, _, _ = directional_index()
+        dx_values.append(dx)
+
+    if len(dx_values) < period:
+        return None
+    adx = sum(dx_values[:period]) / period
+    for dx in dx_values[period:]:
+        adx = ((adx * (period - 1)) + dx) / period
+    _, plus_di, minus_di = directional_index()
+    return adx, plus_di, minus_di
+
+
 def _valid(candles: list[dict]) -> bool:
     try:
         for candle in candles:
             values = [float(candle[key]) for key in ("open", "high", "low", "close")]
-            if any(not __import__("math").isfinite(v) or v <= 0 for v in values):
+            if any(not math.isfinite(v) or v <= 0 for v in values):
                 return False
-            if values[1] < values[2]:
+            if values[1] < values[2] or values[1] < max(values[0], values[3]) or values[2] > min(values[0], values[3]):
                 return False
         return True
     except (KeyError, TypeError, ValueError):
@@ -55,10 +106,12 @@ def _valid(candles: list[dict]) -> bool:
 
 
 def evaluate_momentum(candles_15m: list[dict], candles_1h: list[dict]) -> MomentumSignal:
-    """Buy only when 15m momentum and 1h trend align; otherwise HOLD.
+    """Buy only on aligned trends with directional strength and a non-extended entry.
 
-    Uses EMA 20/50 on each timeframe, a 14-period ATR stop (1.5x), and
-    a fixed 2R target. This is long-only until a short-selling simulator exists.
+    The 15m trend must have ADX >= 18, +DI > -DI, a rising EMA20, and price
+    no more than 1.5 ATR above EMA20. A 1h EMA20/50 alignment remains required.
+    Stops remain 1.5 ATR and targets 2R. Bearish setups stay HOLD until a
+    separately tested short-capable execution simulator exists.
     """
     hold = MomentumSignal(TradeAction.HOLD, 0.0, "Insufficient or invalid candle data; no entry.", None, None, None)
     if not _valid(candles_15m) or not _valid(candles_1h):
@@ -67,22 +120,36 @@ def evaluate_momentum(candles_15m: list[dict], candles_1h: list[dict]) -> Moment
     c60 = [float(c["close"]) for c in candles_1h]
     if len(c15) < 50 or len(c60) < 50:
         return hold
+
     ema20_15, ema50_15 = _ema(c15, 20), _ema(c15, 50)
     ema20_60, ema50_60 = _ema(c60, 20), _ema(c60, 50)
+    ema20_prior = _ema(c15[:-3], 20)
     atr = _atr(candles_15m)
-    if not all(v is not None for v in (ema20_15, ema50_15, ema20_60, ema50_60, atr)) or atr <= 0:
+    strength = _directional_strength(candles_15m)
+    if any(v is None for v in (ema20_15, ema50_15, ema20_60, ema50_60, ema20_prior, atr)) or strength is None or atr <= 0:
         return hold
+
+    adx, plus_di, minus_di = strength
     price = c15[-1]
     bullish = ema20_15 > ema50_15 and ema20_60 > ema50_60 and price > ema20_15
     bearish = ema20_15 < ema50_15 and ema20_60 < ema50_60 and price < ema20_15
-    if bullish:
-        stop_distance = atr * 1.5
-        target_distance = stop_distance * 2.0
-        confidence = min(0.90, 0.65 + min(0.20, (ema20_15 - ema50_15) / price * 100))
-        return MomentumSignal(
-            TradeAction.BUY, round(confidence, 2),
-            "15m EMA20/50 bullish and price above EMA20; 1h EMA20/50 trend aligned. ATR-based 1.5R stop with 2R target.",
-            atr, stop_distance, target_distance,
-        )
-    reason = "Bearish trend alignment; long-only system waits." if bearish else "Timeframes are not aligned; avoid sideways/choppy entries."
-    return MomentumSignal(TradeAction.HOLD, 0.0, reason, atr, None, None)
+    if not bullish:
+        reason = "Bearish trend alignment; spot-only system waits." if bearish else "15m and 1h trends are not aligned; no entry."
+        return MomentumSignal(TradeAction.HOLD, 0.0, reason, atr, None, None)
+    if adx < 18.0 or plus_di <= minus_di:
+        return MomentumSignal(TradeAction.HOLD, 0.0, "15m directional strength is insufficient or sellers dominate (+DI/-DI filter).", atr, None, None)
+    if ema20_15 <= ema20_prior:
+        return MomentumSignal(TradeAction.HOLD, 0.0, "15m EMA20 is not rising; avoid a weakening trend.", atr, None, None)
+    extension_atr = (price - ema20_15) / atr
+    if extension_atr > 1.5:
+        return MomentumSignal(TradeAction.HOLD, 0.0, "Price is overextended above 15m EMA20; wait for a pullback.", atr, None, None)
+
+    stop_distance = atr * 1.5
+    target_distance = stop_distance * 2.0
+    confidence = min(0.90, 0.65 + min(0.15, max(0.0, (adx - 18.0) / 100.0)) + min(0.10, max(0.0, extension_atr) / 15.0))
+    rationale = (
+        f"15m/1h bullish EMA alignment; 15m ADX {adx:.1f}, +DI {plus_di:.1f} > "
+        f"-DI {minus_di:.1f}; EMA20 rising; entry extension {extension_atr:.2f} ATR. "
+        "ATR-based 1.5R stop and 2R target."
+    )
+    return MomentumSignal(TradeAction.BUY, round(confidence, 2), rationale, atr, stop_distance, target_distance)
