@@ -1136,7 +1136,7 @@ async def autopilot_status(db) -> dict:
         "strategy": "15m_1h_momentum",
         "timeframes": ["15m", "1h"],
         "monitor_interval_seconds": max(5, min(60, int(os.getenv("PAPER_AUTOTRADING_MONITOR_SECONDS", "10")))),
-        "scan_interval_seconds": max(15, min(1800, int(os.getenv("PAPER_AUTOTRADING_SCAN_SECONDS", "30")))),
+        "scan_interval_seconds": max(900, min(1800, int(os.getenv("PAPER_AUTOTRADING_SCAN_SECONDS", "900")))),
         "pairs": configured_pairs(),
         "execution_mode": "paper",
         "live_execution_enabled": False,
