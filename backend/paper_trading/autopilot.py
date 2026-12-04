@@ -691,6 +691,13 @@ async def run_autopilot_cycle(db=None) -> dict:
         leverage=portfolio.leverage,
     )
     pairs = configured_pairs()
+    mari_coverage = {
+        "scan_id": None, "enabled": False, "eligible": 0, "attempted": 0,
+        "available": 0, "failed": 0, "skipped": len(pairs),
+        "advisory_only": True, "decision_authority": False,
+        "reason": "Portfolio risk gate blocked new entries before market requests.",
+        "markets": [],
+    }
     results = []
     market_data_pairs_checked = 0
     risk_blocked = not bool(portfolio_gate.get("approved"))
