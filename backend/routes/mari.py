@@ -48,7 +48,7 @@ async def get_mari_status():
 
     if scan_records:
         available_records = [item for item in scan_records if item.get("status") == "available"]
-        latest_market_advisory = available_records[0] if available_records else scan_records[0]
+        latest_market_advisory = max(available_records, key=lambda item: item.get("timestamp", "")) if available_records else scan_records[0]
         status = "available" if available_records else "advisory_failed"
         result["status"] = status
         result["latest"] = {
@@ -71,7 +71,7 @@ async def get_mari_status():
 
     # A completed scan can legitimately have zero eligible markets (for
     # example, a portfolio risk lock or provider-wide data outage).
-    if coverage and not scan_id:
+    if coverage:
         result["status"] = "awaiting_advisory"
         return result
 
