@@ -12,7 +12,7 @@ const TradingView = ({ autoStartScan, onScanStarted }: TradingViewProps) => {
   const [status, setStatus] = useState<any>(null);
   const [scanning, setScanning] = useState(false);
   const [lastDecision, setLastDecision] = useState<any>(null);
-  const [pair, setPair] = useState('EUR/USD');
+  const [pair, setPair] = useState('XAU/USD');
   const majorPairs = [
     'EUR/USD', 'GBP/USD', 'USD/JPY', 'AUD/USD', 'USD/CAD', 'USD/CHF',
     'EUR/GBP', 'EUR/JPY', 'EUR/CHF', 'EUR/AUD', 'EUR/CAD', 'AUD/JPY',
