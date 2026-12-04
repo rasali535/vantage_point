@@ -33,7 +33,7 @@ from paper_trading.engine import (
 from risk.engine import DeterministicRiskEngine, RiskPolicy
 from paper_trading.momentum_strategy import evaluate_momentum
 from paper_trading.market_hours import market_entry_block_reason
-from agents.ralion_mari_advisory import collect_market_advisory
+from agents.ralion_mari_client import ralion_mari_client
 
 logger = logging.getLogger(__name__)
 D = Decimal
@@ -56,6 +56,7 @@ _market = _build_market_provider()
 
 DEFAULT_AUTOTRADE_PAIRS = (
     "EUR/USD,GBP/USD,USD/JPY,AUD/USD,USD/CAD,USD/CHF,EUR/GBP,EUR/JPY,"
+    "AUD/JPY,EUR/CHF,EUR/AUD,EUR/CAD,"
     "XAU/USD,XAG/USD,XPT/USD,XCU/USD,"
     "SPX500/USD,NAS100/USD,US30/USD,GER40/USD,"
     "BTC/USD,ETH/USD,SOL/USD,XRP/USD"
@@ -691,6 +692,13 @@ async def run_autopilot_cycle(db=None) -> dict:
         leverage=portfolio.leverage,
     )
     pairs = configured_pairs()
+    mari_coverage = {
+        "scan_id": None, "enabled": False, "eligible": 0, "attempted": 0,
+        "available": 0, "failed": 0, "skipped": len(pairs),
+        "advisory_only": True, "decision_authority": False,
+        "reason": "Portfolio risk gate blocked new entries before market requests.",
+        "markets": [],
+    }
     results = []
     market_data_pairs_checked = 0
     risk_blocked = not bool(portfolio_gate.get("approved"))
@@ -771,75 +779,87 @@ async def run_autopilot_cycle(db=None) -> dict:
         loaded = await asyncio.gather(*(_load_pair_data(pair) for pair in scan_pairs))
         market_data_pairs_checked = len(loaded)
 
-        # Mari is called once for every market with a complete, usable data set.
-        # Its response is persisted separately and never feeds the deterministic
-        # momentum signal, portfolio gate, sizing, or paper execution path.
-        scan_id = uuid.uuid4().hex
-        mari_eligible = [
-            item for item in loaded
-            if not item[4] and item[1] is not None and item[2] is not None and item[3] is not None
-        ]
-        mari_semaphore = asyncio.Semaphore(4)
-
-        async def _collect_mari_for_market(item):
-            pair, ticker, candles_15m, candles_1h, _ = item
-            async with mari_semaphore:
-                signal = evaluate_momentum(candles_15m, candles_1h)
-                return await collect_market_advisory(
-                    db=db,
-                    scan_id=scan_id,
-                    pair=pair,
-                    ticker=ticker,
-                    market={
-                        "provider": type(_market).__name__,
-                        "timeframes": ["15m", "1h"],
-                        "m15_recent_candles": candles_15m[-20:],
-                        "h1_recent_candles": candles_1h[-20:],
-                    },
-                    technical={
-                        "action": signal.action.value,
-                        "confidence": signal.confidence,
-                        "rationale": signal.rationale,
-                        "atr": signal.atr,
-                        "stop_distance": signal.stop_distance,
-                        "target_distance": signal.target_distance,
-                    },
-                    risk={
-                        "portfolio": portfolio.model_dump(mode="json"),
-                        "portfolio_gate": portfolio_gate,
-                        "risk_policy": "deterministic_and_authoritative",
-                    },
-                    deterministic_proposal={
-                        "action": signal.action.value,
-                        "confidence": signal.confidence,
-                        "rationale": signal.rationale,
-                    },
-                    performance={
-                        "strategy": "15m_1h_momentum",
-                        "execution_mode": "paper",
-                        "historical_sample_size": None,
-                    },
-                )
-
-        mari_results = await asyncio.gather(
-            *(_collect_mari_for_market(item) for item in mari_eligible)
+        # Mari is called independently for each market with complete M15/H1 data.
+        # Its text is persisted for research only and cannot influence decisions.
+        mari_scan_id = uuid.uuid4().hex
+        mari_enabled = (
+            os.getenv("RALION_MARI_ADVISORY_ENABLED", "false").lower() == "true"
+            and ralion_mari_client.configured
         )
+        mari_sem = asyncio.Semaphore(4)
+
+        async def _advise_market(item):
+            pair, ticker, candles_15m, candles_1h, errors = item
+            if errors or ticker is None or candles_15m is None or candles_1h is None:
+                return {"pair": pair, "status": "skipped", "attempted": False}
+            if not mari_enabled:
+                return {"pair": pair, "status": "disabled", "attempted": False}
+            signal = evaluate_momentum(candles_15m, candles_1h)
+            try:
+                async with mari_sem:
+                    note = await ralion_mari_client.analyse(
+                        pair=pair,
+                        ticker={k: ticker.get(k) for k in ("bid", "ask", "last", "timestamp", "source")},
+                        market={"category": instrument_category(pair),
+                                "m15_recent": candles_15m[-8:], "h1_recent": candles_1h[-8:]},
+                        technical={"timeframes": ["15m", "1h"],
+                                   "confidence": float(signal.confidence),
+                                   "rationale": str(signal.rationale)[:800]},
+                        risk={"mode": "paper", "portfolio_open_positions": portfolio.open_positions,
+                              "risk_policy_configured": True, "advisory_scope": "context_only"},
+                        deterministic_proposal={"action": signal.action.value,
+                                                 "confidence": float(signal.confidence),
+                                                 "rationale": str(signal.rationale)[:800]},
+                        performance={"sample_size": 0,
+                                     "note": "Paper ledger context only; no confirmed live trades."},
+                    )
+                record = {
+                    "_id": f"{mari_scan_id}:{pair.replace('/', '_')}",
+                    "scan_id": mari_scan_id, "pair": pair,
+                    "timestamp": _utcnow().isoformat(), "status": "available",
+                    "advisory": note, "advisory_only": True, "decision_authority": False,
+                    "execution_mode": "paper",
+                }
+                await db.mari_advisories.update_one(
+                    {"_id": record["_id"]},
+                    {"$set": {k: v for k, v in record.items() if k != "_id"}},
+                    upsert=True,
+                )
+                return {"pair": pair, "status": "available", "attempted": True}
+            except Exception as exc:
+                logger.warning("ralion_mari_market_advisory_failed pair=%s error_type=%s",
+                               pair, type(exc).__name__)
+                record = {
+                    "_id": f"{mari_scan_id}:{pair.replace('/', '_')}",
+                    "scan_id": mari_scan_id, "pair": pair,
+                    "timestamp": _utcnow().isoformat(), "status": "failed",
+                    "error_type": type(exc).__name__, "advisory_only": True,
+                    "decision_authority": False, "execution_mode": "paper",
+                }
+                try:
+                    await db.mari_advisories.update_one(
+                        {"_id": record["_id"]},
+                        {"$set": {k: v for k, v in record.items() if k != "_id"}},
+                        upsert=True,
+                    )
+                except Exception as persist_exc:
+                    logger.warning("ralion_mari_failure_persist_failed pair=%s error_type=%s",
+                                   pair, type(persist_exc).__name__)
+                return {"pair": pair, "status": "failed", "attempted": True}
+
+        mari_results = await asyncio.gather(*(_advise_market(item) for item in loaded))
         mari_coverage = {
-            "scan_id": scan_id,
-            "eligible": len(mari_eligible),
+            "scan_id": mari_scan_id, "enabled": mari_enabled,
+            "eligible": sum(1 for item in loaded if not item[4] and item[1] is not None
+                            and item[2] is not None and item[3] is not None),
             "attempted": sum(1 for item in mari_results if item.get("attempted")),
             "available": sum(1 for item in mari_results if item.get("status") == "available"),
             "failed": sum(1 for item in mari_results if item.get("status") == "failed"),
-            "skipped": len(pairs) - sum(1 for item in mari_results if item.get("attempted")),
-            "advisory_only": True,
-            "decision_authority": False,
+            "skipped": sum(1 for item in mari_results if not item.get("attempted")),
+            "advisory_only": True, "decision_authority": False,
+            "markets": mari_results,
         }
-        logger.info(
-            "ralion_mari_cycle_coverage scan_id=%s eligible=%d attempted=%d available=%d failed=%d skipped=%d",
-            scan_id, mari_coverage["eligible"], mari_coverage["attempted"],
-            mari_coverage["available"], mari_coverage["failed"], mari_coverage["skipped"],
-        )
-
+        logger.info("ralion_mari_cycle_coverage %s", mari_coverage)
         held_items, candidates, failed = [], [], []
         for pair, ticker, candles_15m, candles_1h, errors in loaded:
             if errors or ticker is None or candles_15m is None or candles_1h is None:
@@ -930,6 +950,7 @@ async def run_autopilot_cycle(db=None) -> dict:
             1 for item in results if item.get("decision") == "BLOCKED"
         ),
         "results": results,
+        "mari_coverage": mari_coverage,
         "protective_exits": protective_exits,
         "portfolio_gate": portfolio_gate,
         "execution_mode": "paper",
@@ -1121,7 +1142,7 @@ async def autopilot_status(db) -> dict:
         "strategy": "15m_1h_momentum",
         "timeframes": ["15m", "1h"],
         "monitor_interval_seconds": max(5, min(60, int(os.getenv("PAPER_AUTOTRADING_MONITOR_SECONDS", "10")))),
-        "scan_interval_seconds": max(15, min(1800, int(os.getenv("PAPER_AUTOTRADING_SCAN_SECONDS", "30")))),
+        "scan_interval_seconds": max(900, min(1800, int(os.getenv("PAPER_AUTOTRADING_SCAN_SECONDS", "900")))),
         "pairs": configured_pairs(),
         "execution_mode": "paper",
         "live_execution_enabled": False,

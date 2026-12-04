@@ -42,19 +42,11 @@ type MariPayload = {
   provider: string;
   enabled: boolean;
   configured: boolean;
-  status: 'disabled' | 'missing_configuration' | 'awaiting_advisory' | 'available' | 'advisory_failed';
+  status: string;
   advisory_only: boolean;
   decision_authority: boolean;
-  autopilot_coverage?: {
-    scan_id?: string;
-    eligible?: number;
-    attempted?: number;
-    available?: number;
-    failed?: number;
-    skipped?: number;
-    skip_reason?: string;
-  } | null;
-  market_advisories?: Array<{ pair: string; timestamp?: string; status: string; advisory?: string }>;
+  autopilot_coverage?: { eligible?: number; attempted?: number; available?: number; failed?: number; skipped?: number; scan_id?: string; markets?: Array<{ pair: string; status: string }> } | null;
+  market_advisories?: Array<{ pair: string; status: string; advisory?: string; timestamp?: string }>;
   latest: { pair?: string; timestamp?: string; advisory: string } | null;
 };
 
@@ -127,9 +119,11 @@ function MariIntelligence() {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  const statusLabel = data?.status === 'available' ? 'ADVISORY RECEIVED'
-    : data?.status === 'advisory_failed' ? 'LATEST ADVISORY FAILED'
-    : data?.status === 'awaiting_advisory' ? 'READY · AWAITING FIRST SCAN'
+  const statusLabel = data?.status === 'available' ? 'MARI ONLINE · ADVISORIES RECEIVED'
+    : data?.status === 'partial' ? 'PARTIAL MARKET COVERAGE'
+    : data?.status === 'advisory_failed' ? 'MARI REQUESTS FAILED'
+    : data?.status === 'no_eligible_markets' ? 'NO ELIGIBLE MARKETS'
+    : data?.status === 'awaiting_advisory' ? 'READY · AWAITING MARKET CYCLE'
     : data?.status === 'missing_configuration' ? 'CONFIGURATION REQUIRED'
     : data?.status === 'disabled' ? 'DISABLED BY CONFIGURATION'
     : 'CHECKING STATUS';
@@ -185,6 +179,31 @@ function MariIntelligence() {
         </div>
       )}
 
+      {data?.autopilot_coverage && (
+        <div className="quant-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', marginBottom: 12 }}>
+          {([
+            ['ELIGIBLE', data.autopilot_coverage.eligible],
+            ['ATTEMPTED', data.autopilot_coverage.attempted],
+            ['AVAILABLE', data.autopilot_coverage.available],
+            ['FAILED', data.autopilot_coverage.failed],
+            ['SKIPPED', data.autopilot_coverage.skipped],
+          ] as [string, number | undefined][]).map(([label, value]) => (
+            <div className="quant-frame" key={label}><div className="quant-frame-title">{label}</div><strong>{value ?? 0}</strong></div>
+          ))}
+        </div>
+      )}
+      {data?.market_advisories?.length ? (
+        <div className="quant-frame" style={{ marginBottom: 12 }}>
+          <div className="quant-frame-title">LATEST AUTOPILOT MARKET COVERAGE</div>
+          <div className="quant-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))' }}>
+            {data.market_advisories.map((item) => (
+              <div className="quant-metric" key={item.pair}>
+                <span>{item.pair}</span><strong>{label(item.status)}</strong>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {error && <div className="mf-banner err" role="alert">{error}</div>}
       {!error && !data?.latest && (
         <div className="quant-empty" style={{ padding: 16 }}>
@@ -226,7 +245,7 @@ function MariIntelligence() {
         </div>
       )}
       <div className="quant-note" style={{ marginTop: 12 }}>
-        Connection status reflects server configuration and per-market advisories persisted for the latest autopilot scan. Mari research is context only; it cannot change BUY / SELL / HOLD, confidence, position sizing, stops, risk limits, or execution.
+        Coverage reflects the latest autonomous paper-trading cycle and per-market advisory records. Mari research is context only; it cannot change BUY / SELL / HOLD, confidence, position sizing, stops, risk limits, or execution.
       </div>
     </section>
   );
