@@ -165,61 +165,7 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
         return;
       }
 
-      // Fallback: direct Kraken public REST for Forex & Crypto
-      const [tickerRes, ohlcRes] = await Promise.all([
-        fetch(`https://api.kraken.com/0/public/Ticker?pair=${encoded}&assetVersion=1`),
-        fetch(`https://api.kraken.com/0/public/OHLC?pair=${encoded}&interval=${targetInterval}&assetVersion=1`),
-      ]);
-      const tickerJson = await tickerRes.json();
-      const ohlcJson = await ohlcRes.json();
-
-      if (tickerJson?.error?.length) {
-        throw new Error(tickerJson.error.join(', '));
-      }
-      const rawTicker = tickerJson?.result ? (Object.values(tickerJson.result)[0] as any) : null;
-      if (rawTicker) {
-        const last = parseFloat((rawTicker.c || [0])[0]);
-        const open24h = parseFloat(rawTicker.o || 0);
-        const ask = parseFloat((rawTicker.a || [0])[0]);
-        const bid = parseFloat((rawTicker.b || [0])[0]);
-        const high24h = parseFloat((rawTicker.h || [0, 0])[1]);
-        const low24h = parseFloat((rawTicker.l || [0, 0])[1]);
-        const volume24h = parseFloat((rawTicker.v || [0, 0])[1]);
-        const changeUsd = open24h > 0 ? last - open24h : 0;
-        const changePct = open24h > 0 ? ((last - open24h) / open24h) * 100 : 0;
-        setTicker({
-          pair: targetPair,
-          ask,
-          bid,
-          last,
-          high24h,
-          low24h,
-          volume24h,
-          open24h,
-          changeUsd,
-          changePct,
-        });
-      }
-
-      if (ohlcJson?.result) {
-        const candleArr = Object.entries(ohlcJson.result).find(([k]) => k !== 'last')?.[1];
-        if (Array.isArray(candleArr)) {
-          const parsed: KrakenCandle[] = candleArr
-            .slice(-32)
-            .map((c: any) => ({
-              timestamp: Number(c[0]),
-              open: parseFloat(c[1]),
-              high: parseFloat(c[2]),
-              low: parseFloat(c[3]),
-              close: parseFloat(c[4]),
-              vwap: parseFloat(c[5]),
-              volume: parseFloat(c[6]),
-            }))
-            .filter((c) => c.close > 0);
-          setCandles(parsed);
-        }
-      }
-      setCountdown(15);
+      throw new Error('Configured FX/metals market feed is unavailable.');
     } catch (err: any) {
       setPulseError(err?.message || 'Live market feed temporarily unreachable');
     } finally {
