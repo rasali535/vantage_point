@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import agents.ralion_mari_advisory as mari_advisory
 from agents.ralion_mari_advisory import collect_market_advisory
 
 
@@ -26,7 +27,7 @@ class MariAdvisoryCoverageTests(unittest.IsolatedAsyncioTestCase):
             '{"summary":"Gold research"}',
         ])
 
-        with patch("agents.ralion_mari_advisory.ralion_mari_client.configured", True), \
+        with patch.object(mari_advisory.ralion_mari_client, "url", "https://example.test"), patch.object(mari_advisory.ralion_mari_client, "api_key", "test-key"), \
              patch("agents.ralion_mari_advisory.ralion_mari_client.analyse", analyse), \
              patch.dict("os.environ", {"RALION_MARI_ADVISORY_ENABLED": "true"}):
             results = await __import__("asyncio").gather(*[
@@ -55,7 +56,7 @@ class MariAdvisoryCoverageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mari_failure_is_recorded_without_raising(self):
         db = _Database()
-        with patch("agents.ralion_mari_advisory.ralion_mari_client.configured", True), \
+        with patch.object(mari_advisory.ralion_mari_client, "url", "https://example.test"), patch.object(mari_advisory.ralion_mari_client, "api_key", "test-key"), \
              patch("agents.ralion_mari_advisory.ralion_mari_client.analyse", AsyncMock(side_effect=TimeoutError())), \
              patch.dict("os.environ", {"RALION_MARI_ADVISORY_ENABLED": "true"}):
             result = await collect_market_advisory(
@@ -68,7 +69,7 @@ class MariAdvisoryCoverageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_or_unconfigured_mari_is_skipped(self):
         db = _Database()
-        with patch("agents.ralion_mari_advisory.ralion_mari_client.configured", False), \
+        with patch.object(mari_advisory.ralion_mari_client, "url", ""), patch.object(mari_advisory.ralion_mari_client, "api_key", ""), \
              patch("agents.ralion_mari_advisory.ralion_mari_client.analyse", AsyncMock()) as analyse, \
              patch.dict("os.environ", {"RALION_MARI_ADVISORY_ENABLED": "true"}):
             result = await collect_market_advisory(
