@@ -14,9 +14,22 @@ from markets.providers.exness import ExnessReadOnlyClient
 
 
 PAIR_TO_INSTRUMENT = {
-    "XAU/USD": "XAUUSD",
     "EUR/USD": "EURUSD",
     "GBP/USD": "GBPUSD",
+    "USD/JPY": "USDJPY",
+    "AUD/USD": "AUDUSD",
+    "USD/CAD": "USDCAD",
+    "USD/CHF": "USDCHF",
+    "EUR/GBP": "EURGBP",
+    "EUR/JPY": "EURJPY",
+    "EUR/CHF": "EURCHF",
+    "EUR/AUD": "EURAUD",
+    "EUR/CAD": "EURCAD",
+    "AUD/JPY": "AUDJPY",
+    "XAU/USD": "XAUUSD",
+    "XAG/USD": "XAGUSD",
+    "XPT/USD": "XPTUSD",
+    "XCU/USD": "XCUUSD",
 }
 
 
@@ -59,14 +72,16 @@ class ExnessPaperMarketData:
         supported_pairs = [
             pair for pair in pairs if pair.strip().upper() in PAIR_TO_INSTRUMENT
         ]
-        instruments = list(dict.fromkeys(
+        requested = list(dict.fromkeys(
             PAIR_TO_INSTRUMENT[pair.strip().upper()] for pair in supported_pairs
         ))
-        if not instruments:
-            raise RuntimeError(
-                "No Exness-supported instruments are present in the paper watchlist."
-            )
+        if not requested:
+            raise RuntimeError("No mapped FX or metals instruments are present in the paper watchlist.")
         async with self._refresh_lock:
+            available = set(await self._get_client().get_instruments())
+            instruments = [item for item in requested if item in available]
+            if not instruments:
+                raise RuntimeError("None of the configured FX/metals instruments are enabled on this Exness account.")
             ticks = await self._get_client().get_ticks(instruments)
             refreshed: dict[str, dict[str, Any]] = {}
             for tick in ticks:
