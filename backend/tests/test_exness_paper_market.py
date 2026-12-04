@@ -71,10 +71,10 @@ class ExnessPaperMarketDataTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ExnessPaperMarketData.supports_pair("USD/JPY"))
         self.assertFalse(ExnessPaperMarketData.supports_pair("BTC/USD"))
 
-    async def test_fails_closed_for_symbols_outside_initial_exness_allowlist(self):
+    async def test_fails_closed_for_symbols_outside_fx_and_metals_allowlist(self):
         market = ExnessPaperMarketData(client=FakeExnessClient())
         with self.assertRaises(ValueError):
-            await market.get_ticker("USD/JPY")
+            await market.get_ticker("BTC/USD")
 
     async def test_fails_closed_when_exness_returns_too_few_candles(self):
         client = FakeExnessClient()
