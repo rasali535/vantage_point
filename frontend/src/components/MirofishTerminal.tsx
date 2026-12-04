@@ -585,10 +585,10 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
             ))}
           </div>
           <div className="mf-scroll-strip">
-            <span className="mf-eyebrow-text" style={{ marginRight: '2px', flexShrink: 0 }}>SCALP TIMEFRAME:</span>
+            <span className="mf-eyebrow-text" style={{ marginRight: '2px', flexShrink: 0 }}>CHART TIMEFRAME:</span>
             {([
-              { tf: 1, label: '⚡ 1M SCALP' },
-              { tf: 5, label: '⚡ 5M SCALP' },
+              { tf: 1, label: '1M VIEW' },
+              { tf: 5, label: '5M VIEW' },
               { tf: 15, label: '15M' },
               { tf: 60, label: '1H' },
             ] as const).map((item) => (
@@ -651,10 +651,10 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
           <div className="mf-hero-left">
             <div className="mf-eyebrow-row">
               <span className="mf-dot mf-dot-green" />
-              <span className="mf-eyebrow-text">OPTIONAL HUGGING FACE QWEN RESEARCH · {inferCategory(pair)} TELEMETRY</span>
-              <span className="mf-tag-outline">{pair} · {timeframe === 60 ? '1H' : `${timeframe}M SCALP`}</span>
+              <span className="mf-eyebrow-text">MARI AI MARKET RESEARCH · {inferCategory(pair)} TELEMETRY</span>
+              <span className="mf-tag-outline">{pair} · {timeframe === 60 ? '1H' : `${timeframe}M VIEW`}</span>
               <span className="mf-tag-outline">● {inferCategory(pair)}</span>
-              <span className="mf-tag-outline" style={{ color: '#9a3412', borderColor: '#fed7aa', background: '#fff7ed' }}>⚡ 1M/5M SCALPER</span>
+              <span className="mf-tag-outline" style={{ color: '#9a3412', borderColor: '#fed7aa', background: '#fff7ed' }}>15M/1H MULTI-MARKET BOT</span>
             </div>
 
             <div className="mf-hero-big-number">{primaryDisplayValue}</div>
@@ -1477,12 +1477,12 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
       </section>
 
       {/* =====================================================================
-          BAND 4: HOURLY PULSE (LIVE KRAKEN TICKER, ORDER BOOK L2 & PRICE CHART)
+          MARKET PULSE (CONFIGURED PROVIDER, ORDER BOOK & PRICE CHART)
           ===================================================================== */}
       <section className="mf-card">
         <div className="mf-pulse-toprow">
           <div className="mf-pulse-title-group">
-            <h2 className="mf-pulse-heading">{pair} {timeframe === 60 ? '1H' : `${timeframe}m Scalp`} Pulse</h2>
+            <h2 className="mf-pulse-heading">{pair} {timeframe === 60 ? '1H' : `${timeframe}m`} Market Pulse</h2>
             <span className="mf-pill-live-sm">● LIVE {timeframe === 60 ? '1H' : `${timeframe}M`}</span>
             <span className="mf-tag-outline">Round {allDeliberations.length + candles.length}</span>
             <span
@@ -1766,11 +1766,11 @@ const MirofishTerminal: React.FC<MirofishTerminalProps> = ({
               onClick={onRunScan}
               disabled={scanning}
             >
-              {scanning ? 'RUNNING 6-AGENT SCAN…' : `RUN 6-AGENT SCAN (${pair})`}
+              {scanning ? 'RUNNING 6-AGENT SCAN…' : `ANALYSE SELECTED MARKET (${pair})`}
             </button>
             <div className="mf-terra-floating-pill">
               <span className="mf-dot mf-dot-amber" />
-              OPTIONAL HUGGING FACE QWEN RESEARCH · SIX-AGENT CORE
+              MARI AI MARKET RESEARCH · SIX-AGENT CORE
             </div>
           </div>
         </div>
