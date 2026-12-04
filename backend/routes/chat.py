@@ -54,7 +54,7 @@ async def chat_with_agent(request: ChatRequest):
             response = await client.post(
                 url,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={"query": prompt, "responseFormat": "text"},
+                json={"query": prompt, "responseFormat": "json"},
             )
             response.raise_for_status()
             data = response.json()
