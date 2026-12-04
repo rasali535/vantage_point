@@ -830,7 +830,7 @@ async def run_autopilot_cycle(db=None) -> dict:
             "attempted": sum(1 for item in mari_results if item.get("attempted")),
             "available": sum(1 for item in mari_results if item.get("status") == "available"),
             "failed": sum(1 for item in mari_results if item.get("status") == "failed"),
-            "skipped": len(pairs) - len(mari_eligible),
+            "skipped": len(pairs) - sum(1 for item in mari_results if item.get("attempted")),
             "advisory_only": True,
             "decision_authority": False,
         }
