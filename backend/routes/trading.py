@@ -201,13 +201,19 @@ async def get_market_overview(pair: str = "XAU/USD", interval: int = 5):
 
 @router.get("/models/readiness")
 async def get_models_readiness():
-    """Report configured research model and authoritative deterministic controls."""
-    from agents.huggingface_client import huggingface_client
+    """Report Ralion Mari advisory configuration and authoritative deterministic controls."""
+    mari_configured = bool(
+        os.getenv("RALION_MARI_BASE_URL", "").strip()
+        and os.getenv("RALION_MARI_API_KEY", "").strip()
+    )
     return {
-        "provider": "huggingface" if huggingface_client.configured else "not_configured",
-        "chat_model": huggingface_client.model,
-        "chat_configured": huggingface_client.configured,
-        "strategy_advisory_enabled": os.getenv("HF_STRATEGY_ADVISORY_ENABLED", "false").lower() == "true",
+        "provider": "ralion_mari" if mari_configured else "not_configured",
+        "chat_model": None,
+        "chat_configured": False,
+        "strategy_advisory_enabled": (
+            os.getenv("RALION_MARI_ADVISORY_ENABLED", "false").lower() == "true"
+            and mari_configured
+        ),
         "decision_engine": "deterministic",
         "risk_engine": "deterministic_and_authoritative",
         "execution_mode": "paper_only",
