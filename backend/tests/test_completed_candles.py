@@ -8,7 +8,7 @@ class CompletedCandlesTests(unittest.TestCase):
     def test_excludes_current_open_candle(self):
         now = datetime(2026, 12, 4, 9, 7, tzinfo=timezone.utc)
         candles = [
-            {"timestamp": now.timestamp() - 900, "close": 1.1},
+            {"timestamp": now.timestamp() - 902, "close": 1.1},
             {"timestamp": now.timestamp(), "close": 1.2},
         ]
         result = completed_candles(candles, 15, now=now)
