@@ -42,9 +42,19 @@ type MariPayload = {
   provider: string;
   enabled: boolean;
   configured: boolean;
-  status: 'disabled' | 'missing_configuration' | 'awaiting_advisory' | 'available';
+  status: 'disabled' | 'missing_configuration' | 'awaiting_advisory' | 'available' | 'advisory_failed';
   advisory_only: boolean;
   decision_authority: boolean;
+  autopilot_coverage?: {
+    scan_id?: string;
+    eligible?: number;
+    attempted?: number;
+    available?: number;
+    failed?: number;
+    skipped?: number;
+    skip_reason?: string;
+  } | null;
+  market_advisories?: Array<{ pair: string; timestamp?: string; status: string; advisory?: string }>;
   latest: { pair?: string; timestamp?: string; advisory: string } | null;
 };
 
@@ -147,6 +157,32 @@ function MariIntelligence() {
         <ShieldCheck size={15} />
         ADVISORY ONLY · DETERMINISTIC STRATEGY AND RISK ENGINE RETAIN FULL AUTHORITY · NO ORDER PERMISSIONS
       </div>
+      {data?.autopilot_coverage && (
+        <div className="quant-frame" style={{ marginBottom: 12 }}>
+          <div className="quant-frame-title">LATEST AUTOPILOT MARI COVERAGE</div>
+          <div className="quant-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(105px, 1fr))' }}>
+            <Metric name="Eligible" value={String(data.autopilot_coverage.eligible ?? 0)} />
+            <Metric name="Attempted" value={String(data.autopilot_coverage.attempted ?? 0)} />
+            <Metric name="Received" value={String(data.autopilot_coverage.available ?? 0)} />
+            <Metric name="Failed" value={String(data.autopilot_coverage.failed ?? 0)} />
+            <Metric name="Skipped" value={String(data.autopilot_coverage.skipped ?? 0)} />
+          </div>
+          <div className="quant-note">Coverage is measured per eligible market in one autopilot scan. Mari responses are stored independently from trade decisions.</div>
+        </div>
+      )}
+      {!!data?.market_advisories?.length && (
+        <div className="quant-frame" style={{ marginBottom: 12 }}>
+          <div className="quant-frame-title">MARKETS IN LATEST MARI SCAN</div>
+          <div className="quant-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+            {data.market_advisories.map((item) => (
+              <div className="quant-metric" key={item.pair}>
+                <span>{item.pair}</span>
+                <strong>{label(item.status)}</strong>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && <div className="mf-banner err" role="alert">{error}</div>}
       {!error && !data?.latest && (
@@ -189,7 +225,7 @@ function MariIntelligence() {
         </div>
       )}
       <div className="quant-note" style={{ marginTop: 12 }}>
-        Connection status reflects server configuration and the latest successful advisory stored in the Boardroom. Mari research is context only; it cannot change BUY / SELL / HOLD, confidence, position sizing, stops, risk limits, or execution.
+        Connection status reflects server configuration and per-market advisories persisted for the latest autopilot scan. Mari research is context only; it cannot change BUY / SELL / HOLD, confidence, position sizing, stops, risk limits, or execution.
       </div>
     </section>
   );
