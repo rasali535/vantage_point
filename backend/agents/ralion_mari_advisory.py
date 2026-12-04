@@ -32,7 +32,6 @@ async def collect_market_advisory(*, db, scan_id: str, pair: str, ticker: dict,
             performance=performance,
         )
         record = {
-            "_id": record_id,
             "scan_id": scan_id,
             "pair": pair,
             "timestamp": timestamp,
@@ -52,7 +51,6 @@ async def collect_market_advisory(*, db, scan_id: str, pair: str, ticker: dict,
             await db.mari_advisories.update_one(
                 {"_id": record_id},
                 {"$set": {
-                    "_id": record_id,
                     "scan_id": scan_id,
                     "pair": pair,
                     "timestamp": timestamp,
