@@ -13,6 +13,7 @@ from agents.strategy import StrategyAgent
 from agents.execution import ExecutionAgent
 from agents.performance import PerformanceAgent
 from agents.huggingface_client import huggingface_client
+from agents.ralion_mari_client import ralion_mari_client
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,32 @@ class TradingOrchestrator:
                 performance,
             ),
         )
+
+        # Ralion Mari is an external research source only. Its response is appended
+        # to rationale for observability; it cannot mutate action, confidence,
+        # invalidation conditions, risk assessment, or execution assessment.
+        if (
+            os.getenv("RALION_MARI_ADVISORY_ENABLED", "false").lower() == "true"
+            and ralion_mari_client.configured
+        ):
+            try:
+                mari_note = await ralion_mari_client.analyse(
+                    pair=pair,
+                    ticker=ticker,
+                    market=market.model_dump(mode="json"),
+                    technical=technical.model_dump(mode="json"),
+                    risk=risk.model_dump(mode="json"),
+                    deterministic_proposal=proposal.model_dump(mode="json"),
+                    performance=performance,
+                )
+                proposal.rationale = (
+                    proposal.rationale
+                    + " | Ralion OS Mari research (advisory only; no decision authority): "
+                    + mari_note
+                )[:4000]
+            except Exception as exc:
+                logger.warning("ralion_mari_advisory_unavailable error=%s", type(exc).__name__)
+
         # Optional Hugging Face research note: advisory only; it cannot change the action or confidence.
         if os.getenv("HF_STRATEGY_ADVISORY_ENABLED", "false").lower() == "true" and huggingface_client.configured:
             try:
