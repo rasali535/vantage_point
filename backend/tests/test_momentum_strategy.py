@@ -39,6 +39,22 @@ class MomentumStrategyTests(unittest.TestCase):
         result = evaluate_momentum(trending_candles(), trending_candles(slope=-0.12))
         self.assertEqual(result.action, TradeAction.HOLD)
 
+    def test_bearish_market_does_not_emit_unsupported_sell_order(self):
+        result = evaluate_momentum(trending_candles(slope=-0.12), trending_candles(slope=-0.12))
+        self.assertEqual(result.action, TradeAction.HOLD)
+        self.assertIn("short-side paper execution is not enabled", result.rationale)
+
+    def test_continuation_entry_does_not_require_m15_ema20_above_ema50(self):
+        # Higher timeframe remains bullish; M15 is recovering above EMA50 with
+        # a rising EMA20. This is a valid continuation setup, not an automatic HOLD.
+        m15 = trending_candles(slope=0.055)
+        h1 = trending_candles(slope=0.12)
+        result = evaluate_momentum(m15, h1)
+        self.assertEqual(result.action, TradeAction.BUY)
+        self.assertGreater(result.confidence, 0.60)
+        self.assertGreater(result.stop_distance, 0)
+        self.assertGreater(result.target_distance, result.stop_distance)
+
     def test_missing_history_fails_closed(self):
         result = evaluate_momentum(trending_candles(20), trending_candles(20))
         self.assertEqual(result.action, TradeAction.HOLD)

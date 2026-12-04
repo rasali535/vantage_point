@@ -106,12 +106,13 @@ def _valid(candles: list[dict]) -> bool:
 
 
 def evaluate_momentum(candles_15m: list[dict], candles_1h: list[dict]) -> MomentumSignal:
-    """Buy only on aligned trends with directional strength and a non-extended entry.
+    """Find bullish trend-continuation entries without requiring perfect EMA stacking.
 
-    The 15m trend must have ADX >= 18, +DI > -DI, a rising EMA20, and price
-    no more than 1.5 ATR above EMA20. A 1h EMA20/50 alignment remains required.
-    Stops remain 1.5 ATR and targets 2R. Bearish setups stay HOLD until a
-    separately tested short-capable execution simulator exists.
+    Higher-timeframe EMA20/50 alignment defines direction. On M15, price must
+    hold above EMA50, EMA20 must be rising, and +DI must lead -DI. ADX >= 14
+    filters weak/choppy conditions. A bounded EMA20 extension avoids chasing.
+    Bearish setups remain HOLD until short-side paper accounting is separately
+    implemented and tested; no synthetic SELL orders are emitted.
     """
     hold = MomentumSignal(TradeAction.HOLD, 0.0, "Insufficient or invalid candle data; no entry.", None, None, None)
     if not _valid(candles_15m) or not _valid(candles_1h):
@@ -131,25 +132,24 @@ def evaluate_momentum(candles_15m: list[dict], candles_1h: list[dict]) -> Moment
 
     adx, plus_di, minus_di = strength
     price = c15[-1]
-    bullish = ema20_15 > ema50_15 and ema20_60 > ema50_60 and price > ema20_15
-    bearish = ema20_15 < ema50_15 and ema20_60 < ema50_60 and price < ema20_15
-    if not bullish:
-        reason = "Bearish trend alignment; spot-only system waits." if bearish else "15m and 1h trends are not aligned; no entry."
+    higher_timeframe_bullish = ema20_60 > ema50_60
+    intraday_structure_bullish = price > ema50_15 and ema20_15 > ema20_prior
+    if not higher_timeframe_bullish or not intraday_structure_bullish:
+        bearish = ema20_60 < ema50_60 and price < ema50_15
+        reason = "Bearish trend detected; short-side paper execution is not enabled." if bearish else "Higher-timeframe direction or M15 structure is not bullish."
         return MomentumSignal(TradeAction.HOLD, 0.0, reason, atr, None, None)
-    if adx < 18.0 or plus_di <= minus_di:
-        return MomentumSignal(TradeAction.HOLD, 0.0, "15m directional strength is insufficient or sellers dominate (+DI/-DI filter).", atr, None, None)
-    if ema20_15 <= ema20_prior:
-        return MomentumSignal(TradeAction.HOLD, 0.0, "15m EMA20 is not rising; avoid a weakening trend.", atr, None, None)
+    if adx < 14.0 or plus_di <= minus_di:
+        return MomentumSignal(TradeAction.HOLD, 0.0, "M15 directional strength is weak or sellers dominate (+DI/-DI filter).", atr, None, None)
     extension_atr = (price - ema20_15) / atr
-    if extension_atr > 1.5:
-        return MomentumSignal(TradeAction.HOLD, 0.0, "Price is overextended above 15m EMA20; wait for a pullback.", atr, None, None)
+    if extension_atr > 2.0:
+        return MomentumSignal(TradeAction.HOLD, 0.0, "Price is overextended above M15 EMA20; wait for a controlled pullback.", atr, None, None)
 
     stop_distance = atr * 1.5
     target_distance = stop_distance * 2.0
-    confidence = min(0.90, 0.65 + min(0.15, max(0.0, (adx - 18.0) / 100.0)) + min(0.10, max(0.0, extension_atr) / 15.0))
+    confidence = min(0.88, 0.62 + min(0.16, max(0.0, (adx - 14.0) / 100.0)) + min(0.08, max(0.0, extension_atr) / 20.0))
     rationale = (
-        f"15m/1h bullish EMA alignment; 15m ADX {adx:.1f}, +DI {plus_di:.1f} > "
-        f"-DI {minus_di:.1f}; EMA20 rising; entry extension {extension_atr:.2f} ATR. "
-        "ATR-based 1.5R stop and 2R target."
+        f"1h bullish EMA20/50 alignment; M15 price above EMA50 with rising EMA20; "
+        f"ADX {adx:.1f}, +DI {plus_di:.1f} > -DI {minus_di:.1f}; "
+        f"entry extension {extension_atr:.2f} ATR. ATR stop 1.5R, target 2R."
     )
     return MomentumSignal(TradeAction.BUY, round(confidence, 2), rationale, atr, stop_distance, target_distance)
