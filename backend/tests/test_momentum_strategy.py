@@ -50,10 +50,10 @@ class MomentumStrategyTests(unittest.TestCase):
         m15 = trending_candles(slope=0.055)
         h1 = trending_candles(slope=0.12)
         result = evaluate_momentum(m15, h1)
-        self.assertIn(result.action, {TradeAction.BUY, TradeAction.HOLD})
-        if result.action == TradeAction.BUY:
-            self.assertGreater(result.stop_distance, 0)
-            self.assertGreater(result.target_distance, result.stop_distance)
+        self.assertEqual(result.action, TradeAction.BUY)
+        self.assertGreater(result.confidence, 0.60)
+        self.assertGreater(result.stop_distance, 0)
+        self.assertGreater(result.target_distance, result.stop_distance)
 
     def test_missing_history_fails_closed(self):
         result = evaluate_momentum(trending_candles(20), trending_candles(20))
