@@ -33,6 +33,7 @@ from paper_trading.engine import (
 from risk.engine import DeterministicRiskEngine, RiskPolicy
 from paper_trading.momentum_strategy import evaluate_momentum
 from paper_trading.market_hours import market_entry_block_reason
+from agents.ralion_mari_advisory import collect_market_advisory
 
 logger = logging.getLogger(__name__)
 D = Decimal
@@ -769,6 +770,76 @@ async def run_autopilot_cycle(db=None) -> dict:
 
         loaded = await asyncio.gather(*(_load_pair_data(pair) for pair in scan_pairs))
         market_data_pairs_checked = len(loaded)
+
+        # Mari is called once for every market with a complete, usable data set.
+        # Its response is persisted separately and never feeds the deterministic
+        # momentum signal, portfolio gate, sizing, or paper execution path.
+        scan_id = uuid.uuid4().hex
+        mari_eligible = [
+            item for item in loaded
+            if not item[4] and item[1] is not None and item[2] is not None and item[3] is not None
+        ]
+        mari_semaphore = asyncio.Semaphore(4)
+
+        async def _collect_mari_for_market(item):
+            pair, ticker, candles_15m, candles_1h, _ = item
+            async with mari_semaphore:
+                signal = evaluate_momentum(candles_15m, candles_1h)
+                return await collect_market_advisory(
+                    db=db,
+                    scan_id=scan_id,
+                    pair=pair,
+                    ticker=ticker,
+                    market={
+                        "provider": type(_market).__name__,
+                        "timeframes": ["15m", "1h"],
+                        "m15_recent_candles": candles_15m[-20:],
+                        "h1_recent_candles": candles_1h[-20:],
+                    },
+                    technical={
+                        "action": signal.action.value,
+                        "confidence": signal.confidence,
+                        "rationale": signal.rationale,
+                        "atr": signal.atr,
+                        "stop_distance": signal.stop_distance,
+                        "target_distance": signal.target_distance,
+                    },
+                    risk={
+                        "portfolio": portfolio.model_dump(mode="json"),
+                        "portfolio_gate": portfolio_gate,
+                        "risk_policy": "deterministic_and_authoritative",
+                    },
+                    deterministic_proposal={
+                        "action": signal.action.value,
+                        "confidence": signal.confidence,
+                        "rationale": signal.rationale,
+                    },
+                    performance={
+                        "strategy": "15m_1h_momentum",
+                        "execution_mode": "paper",
+                        "historical_sample_size": None,
+                    },
+                )
+
+        mari_results = await asyncio.gather(
+            *(_collect_mari_for_market(item) for item in mari_eligible)
+        )
+        mari_coverage = {
+            "scan_id": scan_id,
+            "eligible": len(mari_eligible),
+            "attempted": sum(1 for item in mari_results if item.get("attempted")),
+            "available": sum(1 for item in mari_results if item.get("status") == "available"),
+            "failed": sum(1 for item in mari_results if item.get("status") == "failed"),
+            "skipped": len(pairs) - len(mari_eligible),
+            "advisory_only": True,
+            "decision_authority": False,
+        }
+        logger.info(
+            "ralion_mari_cycle_coverage scan_id=%s eligible=%d attempted=%d available=%d failed=%d skipped=%d",
+            scan_id, mari_coverage["eligible"], mari_coverage["attempted"],
+            mari_coverage["available"], mari_coverage["failed"], mari_coverage["skipped"],
+        )
+
         held_items, candidates, failed = [], [], []
         for pair, ticker, candles_15m, candles_1h, errors in loaded:
             if errors or ticker is None or candles_15m is None or candles_1h is None:
@@ -850,6 +921,11 @@ async def run_autopilot_cycle(db=None) -> dict:
         "pairs_considered": len(pairs),
         "pairs_checked": len(results),
         "market_data_pairs_checked": market_data_pairs_checked,
+        "mari_coverage": mari_coverage if not risk_blocked else {
+            "scan_id": None, "eligible": 0, "attempted": 0, "available": 0,
+            "failed": 0, "skipped": len(pairs), "skip_reason": "portfolio_risk_gate",
+            "advisory_only": True, "decision_authority": False,
+        },
         "pairs_blocked_by_risk": len(pairs) if risk_blocked else sum(
             1 for item in results if item.get("decision") == "BLOCKED"
         ),
