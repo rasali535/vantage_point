@@ -4,6 +4,7 @@ Advisories are persisted independently from trading decisions. This module
 never mutates a strategy signal, risk decision, sizing input, or execution state.
 """
 import logging
+import os
 from datetime import datetime, timezone
 
 from agents.ralion_mari_client import ralion_mari_client
@@ -14,7 +15,7 @@ logger = logging.getLogger(__name__)
 async def collect_market_advisory(*, db, scan_id: str, pair: str, ticker: dict,
                                   market: dict, technical: dict, risk: dict,
                                   deterministic_proposal: dict, performance: dict) -> dict:
-    enabled = __import__("os").getenv("RALION_MARI_ADVISORY_ENABLED", "false").lower() == "true"
+    enabled = os.getenv("RALION_MARI_ADVISORY_ENABLED", "false").lower() == "true"
     if not enabled or not ralion_mari_client.configured:
         return {"pair": pair, "attempted": False, "status": "skipped"}
 
