@@ -140,7 +140,8 @@ async def get_market_overview(pair: str = "XAU/USD", interval: int = 5):
     import asyncio
     cleaned_pair = (pair or "XAU/USD").strip().upper()
     safe_interval = interval if interval in (1, 5, 15, 30, 60) else 5
-    agent = get_kraken_agent()
+    # Use the same configured FX/metals market-data provider as the autonomous paper supervisor.
+    agent = _market
 
     async def _fetch_active():
         ticker, candles = await asyncio.gather(
