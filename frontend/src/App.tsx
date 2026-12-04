@@ -558,7 +558,7 @@ const App: React.FC = () => {
             <span className="mf-footer-online">
               <i /> AGENT ONLINE
             </span>
-            <span>RESEARCH MODEL: HUGGING FACE QWEN (WHEN CONFIGURED)</span>
+            <span>RESEARCH MODEL: RALION OS MARI AI (WHEN CONFIGURED)</span>
             <span>MARKETS: FX · METALS · READ-ONLY RESEARCH</span>
             <span>RISK POLICY: {(status?.risk_policy_status || 'CONFIGURED').toUpperCase()}</span>
             <span className="mf-footer-blue">MODE: PAPER &amp; RESEARCH</span>
