@@ -203,7 +203,7 @@ async def get_market_overview(pair: str = "XAU/USD", interval: int = 5):
 async def get_models_readiness():
     """Report Ralion Mari advisory configuration and authoritative deterministic controls."""
     mari_configured = bool(
-        os.getenv("RALION_MARI_BASE_URL", "").strip()
+        os.getenv("RALION_MARI_BASE_URL", "https://rasalilabs.com/ralion/api/mari/v1/intelligence").strip()
         and os.getenv("RALION_MARI_API_KEY", "").strip()
     )
     return {
