@@ -12,7 +12,7 @@ const ChatBot = () => {
   const [isMinimized, setIsMinimized] = useState(false);
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<Message[]>([
-    { role: 'assistant', content: 'Hello! I'm Mari AI, Vantage Point's market research assistant. Ask me about FX, metals, market analysis, or risk controls.' }
+    { role: "assistant", content: "Hello! I am Mari AI, Vantage Point market research assistant. Ask me about FX, metals, market analysis, or risk controls." }
   ]);
   const [isLoading, setIsLoading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
