@@ -1,5 +1,6 @@
+import os
 import unittest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from markets.providers.routed_paper import RoutedPaperMarketData
 from markets.providers.alpaca_market_data import AlpacaMarketDataError
@@ -16,6 +17,21 @@ class RoutedPaperMarketDataTests(unittest.IsolatedAsyncioTestCase):
         self.alpaca.get_ticker = AsyncMock(return_value={"source": "alpaca_read_only", "last": 100})
         self.alpaca.get_ohlc = AsyncMock(return_value=[{"close": 100}])
         self.router = RoutedPaperMarketData(exness=self.exness, alpaca=self.alpaca)
+
+    def test_allowlist_check_does_not_require_alpaca_credentials(self):
+        with patch.dict(os.environ, {}, clear=True):
+            router = RoutedPaperMarketData()
+            self.assertTrue(router.supports_pair("XAU/USD"))
+            self.assertTrue(router.supports_pair("BTC/USD"))
+            self.assertFalse(router.supports_pair("EUR/USD"))
+            self.assertFalse(router.supports_pair("AAPL/USD"))
+
+    def test_equity_allowlist_is_read_without_constructing_provider(self):
+        with patch.dict(os.environ, {"ALPACA_EQUITY_SYMBOLS": "AAPL,MSFT"}, clear=True):
+            router = RoutedPaperMarketData()
+            self.assertTrue(router.supports_pair("AAPL/USD"))
+            self.assertTrue(router.supports_pair("MSFT/USD"))
+            self.assertFalse(router.supports_pair("SPX500/USD"))
 
     async def test_gold_routes_only_to_exness(self):
         result = await self.router.get_ticker("XAU/USD")
