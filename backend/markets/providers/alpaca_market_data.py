@@ -7,7 +7,7 @@ separate, reviewed paper-execution integration is implemented.
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -128,20 +128,60 @@ class AlpacaMarketData:
         if not self.supports_pair(normalized):
             raise AlpacaMarketDataError(f"{normalized} is not enabled for Alpaca market data.")
         timeframe = {1: "1Min", 5: "5Min", 15: "15Min", 30: "30Min", 60: "1Hour"}.get(int(interval), "15Min")
+        # Alpaca's bars endpoints default the start of an omitted range to
+        # the beginning of the current UTC day. That is far too short for the
+        # momentum indicators, especially for hourly bars. Request a deliberate
+        # historical window and follow every page token rather than assuming
+        # that limit is the total number of available bars.
+        lookback_days = {
+            "1Min": 3,
+            "5Min": 10,
+            "15Min": 20,
+            "30Min": 30,
+            "1Hour": 60,
+        }[timeframe]
+        end = datetime.now(timezone.utc)
+        start = end - timedelta(days=lookback_days)
+        base_params = {
+            "timeframe": timeframe,
+            "start": start.isoformat().replace("+00:00", "Z"),
+            "end": end.isoformat().replace("+00:00", "Z"),
+            "limit": 1000,
+            "sort": "asc",
+        }
         if asset_class == "crypto":
-            payload = await self._get(
-                f"{self.data_url}/v1beta3/crypto/us/bars",
-                {"symbols": normalized, "timeframe": timeframe, "limit": 120, "sort": "asc"},
-            )
-            raw_bars = (payload.get("bars") or {}).get(normalized, [])
+            url = f"{self.data_url}/v1beta3/crypto/us/bars"
+            base_params["symbols"] = normalized
         else:
-            payload = await self._get(
-                f"{self.data_url}/v2/stocks/{symbol}/bars",
-                {"timeframe": timeframe, "limit": 120, "sort": "asc", "feed": "iex"},
+            url = f"{self.data_url}/v2/stocks/{symbol}/bars"
+            base_params["feed"] = "iex"
+
+        raw_bars: list[dict[str, Any]] = []
+        page_token: str | None = None
+        seen_tokens: set[str] = set()
+        for _ in range(20):
+            params = dict(base_params)
+            if page_token:
+                params["page_token"] = page_token
+            payload = await self._get(url, params)
+            page_bars = (
+                (payload.get("bars") or {}).get(normalized, [])
+                if asset_class == "crypto"
+                else payload.get("bars", [])
             )
-            raw_bars = payload.get("bars", [])
-        if not isinstance(raw_bars, list):
-            raise AlpacaMarketDataError(f"Alpaca returned invalid candle history for {normalized}.")
+            if not isinstance(page_bars, list):
+                raise AlpacaMarketDataError(f"Alpaca returned invalid candle history for {normalized}.")
+            raw_bars.extend(page_bars)
+            next_token = payload.get("next_page_token")
+            if not next_token:
+                break
+            next_token = str(next_token)
+            if next_token in seen_tokens:
+                raise AlpacaMarketDataError(f"Alpaca repeated a pagination token for {normalized}.")
+            seen_tokens.add(next_token)
+            page_token = next_token
+        else:
+            raise AlpacaMarketDataError(f"Alpaca candle history exceeded the pagination safety limit for {normalized}.")
         candles = []
         for bar in raw_bars:
             try:

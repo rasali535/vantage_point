@@ -7,6 +7,7 @@ from markets.providers.exness_paper import ExnessPaperMarketData
 
 class FakeExnessClient:
     def __init__(self):
+        self.get_instruments = AsyncMock(return_value=["XAUUSD", "EURUSD"])
         self.get_ticks = AsyncMock(return_value=[
             {"instrument": "XAUUSD", "bid": 2000.0, "ask": 2000.2, "timestamp": "2026-11-18T12:00:00Z"},
             {"instrument": "EURUSD", "bid": 1.08, "ask": 1.0802, "timestamp": "2026-11-18T12:00:00Z"},
@@ -35,6 +36,16 @@ class ExnessPaperMarketDataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ticker["ask"], 2000.2)
         self.assertAlmostEqual(ticker["last"], 2000.1)
         client.get_ticks.assert_awaited_once_with(["XAUUSD", "EURUSD"])
+
+    async def test_instrument_discovery_is_cached_across_quote_refreshes(self):
+        client = FakeExnessClient()
+        market = ExnessPaperMarketData(client=client)
+
+        await market.refresh_ticks(["XAU/USD"])
+        await market.refresh_ticks(["XAU/USD"])
+
+        client.get_instruments.assert_awaited_once()
+        self.assertEqual(client.get_ticks.await_count, 2)
 
     async def test_ohlc_uses_midpoint_of_exness_bid_and_ask_candles(self):
         client = FakeExnessClient()

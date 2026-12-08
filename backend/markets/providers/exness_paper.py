@@ -44,6 +44,11 @@ class ExnessPaperMarketData:
         # older cached XAUUSD/GBPUSD quote appear fresh.
         self._tick_refreshed_at: dict[str, float] = {}
         self._refresh_lock = asyncio.Lock()
+        # Account instrument discovery is relatively static; avoid calling it
+        # on every five-second quote refresh (which can trigger Exness 429s).
+        self._instrument_cache: set[str] | None = None
+        self._instrument_cache_refreshed_at = 0.0
+        self._instrument_cache_ttl = 900.0
         self._candle_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
         self._candle_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
@@ -83,7 +88,14 @@ class ExnessPaperMarketData:
             # Lightweight test doubles may omit it; in that case exercise the
             # requested mapping and leave account validation to the real client.
             if hasattr(client, "get_instruments"):
-                available = set(await client.get_instruments())
+                now = time.monotonic()
+                if (
+                    self._instrument_cache is None
+                    or now - self._instrument_cache_refreshed_at >= self._instrument_cache_ttl
+                ):
+                    self._instrument_cache = set(await client.get_instruments())
+                    self._instrument_cache_refreshed_at = time.monotonic()
+                available = self._instrument_cache
                 instruments = [item for item in requested if item in available]
             else:
                 instruments = requested
