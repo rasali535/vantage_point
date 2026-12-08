@@ -121,6 +121,15 @@ def _open_order_for_pair(snapshot: dict, pair: str) -> bool:
         for item in snapshot.get("orders", [])
     )
 
+def _pending_buy_count(snapshot: dict) -> int:
+    active = {"new", "accepted", "pending_new", "partially_filled",
+              "pending_cancel", "pending_replace"}
+    return sum(
+        1 for item in snapshot.get("orders", [])
+        if str(item.get("side", "")).lower() == "buy"
+        and item.get("status") in active
+    )
+
 
 async def execute_alpaca_momentum_signal(
     db, pair: str, ticker: dict, candles_15m: list, candles_1h: list,
@@ -201,8 +210,10 @@ async def execute_alpaca_momentum_signal(
     if equity <= 0 or cash <= 0:
         return {"pair": pair, "decision": "BLOCKED", "reason": "Alpaca paper account has no positive equity or cash."}
     policy = _risk_policy()
+    pending_buys = _pending_buy_count(snapshot)
+    effective_open_positions = len([p for p in positions if isinstance(p, dict) and _dec(p.get("qty", "0"), "position qty") > 0]) + pending_buys
     max_positions = min(3, max(1, int(os.getenv("PAPER_AUTOTRADING_MAX_OPEN_POSITIONS", "3"))))
-    if len([p for p in positions if isinstance(p, dict) and _dec(p.get("qty", "0"), "position qty") > 0]) >= max_positions:
+    if effective_open_positions >= max_positions:
         return {"pair": pair, "decision": "BLOCKED", "reason": f"Alpaca open-position limit reached ({max_positions})."}
     daily_loss = max(D("0"), (last_equity - equity) / last_equity * 100) if last_equity > 0 else D("0")
     peak_doc = await db.alpaca_paper_risk_state.find_one({"_id": "peak_equity"}) or {}
@@ -215,7 +226,7 @@ async def execute_alpaca_momentum_signal(
     drawdown = max(D("0"), (peak - equity) / peak * 100) if peak > 0 else D("0")
     portfolio_gate = DeterministicRiskEngine(policy).evaluate_portfolio_state(
         daily_loss_pct=daily_loss, drawdown_pct=drawdown,
-        open_positions=len(positions), leverage=D("1"),
+        open_positions=effective_open_positions, leverage=D("1"),
     )
     if not portfolio_gate.get("approved"):
         return {"pair": pair, "decision": "BLOCKED", "reason": "Alpaca portfolio risk gate rejected entry."}
@@ -243,7 +254,7 @@ async def execute_alpaca_momentum_signal(
     proposal = OrderProposal(
         pair=pair, side="BUY", quantity=quantity, entry_price=entry,
         equity=equity, stop_loss_price=stop, daily_loss_pct=daily_loss,
-        drawdown_pct=drawdown, open_positions=len(positions), leverage=D("1"),
+        drawdown_pct=drawdown, open_positions=effective_open_positions, leverage=D("1"),
     )
     risk = DeterministicRiskEngine(policy).evaluate(proposal)
     if not risk.get("approved"):
