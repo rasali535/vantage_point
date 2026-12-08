@@ -40,6 +40,9 @@ QTY_STEP = D("0.00000001")
 _worker_task: asyncio.Task | None = None
 _cycle_lock = asyncio.Lock()
 _worker_owner = uuid.uuid4().hex
+_WORKER_LEASE_TTL_SECONDS = 90
+_WORKER_LEASE_STALE_SECONDS = 75
+_WORKER_HEARTBEAT_SECONDS = 20
 _market = RoutedPaperMarketData()
 
 DEFAULT_AUTOTRADE_PAIRS = (
@@ -424,7 +427,7 @@ def _worker_lease_diagnostic(db, lease: dict | None, now: datetime) -> dict:
 async def _acquire_worker_lease(db) -> bool:
     """Acquire or renew the singleton worker lease; persist heartbeat state for diagnosis."""
     now = _utcnow()
-    expires = now + timedelta(seconds=600)
+    expires = now + timedelta(seconds=_WORKER_LEASE_TTL_SECONDS)
     fields = {
         "owner": _worker_owner,
         "worker_identity": _worker_identity(),
@@ -443,6 +446,7 @@ async def _acquire_worker_lease(db) -> bool:
             "_id": "singleton",
             "$or": [
                 {"expires_at": {"$lte": now}},
+                {"heartbeat_at": {"$lte": now - timedelta(seconds=_WORKER_LEASE_STALE_SECONDS)}},
                 {"owner": _worker_owner},
             ],
         },
@@ -457,6 +461,15 @@ async def _acquire_worker_lease(db) -> bool:
         details = _worker_lease_diagnostic(db, existing, now)
         logger.warning("paper_autopilot_worker_lease_conflict %s", details)
     return acquired
+
+
+async def _worker_lease_heartbeat(db) -> None:
+    """Renew the lease independently while a potentially long market cycle runs."""
+    while True:
+        await asyncio.sleep(_WORKER_HEARTBEAT_SECONDS)
+        if not await _acquire_worker_lease(db):
+            logger.error("paper_autopilot_worker_lease_lost; stopping heartbeat")
+            return
 
 
 async def _release_worker_lease(db) -> None:
@@ -950,10 +963,16 @@ async def run_autopilot_once(db=None) -> dict:
         db = await get_database()
     if not await _acquire_worker_lease(db):
         raise PaperTradeError("Autopilot worker lease is held by another instance; cycle blocked.")
+    heartbeat_task = asyncio.create_task(_worker_lease_heartbeat(db))
     try:
         async with _cycle_lock:
             return await run_autopilot_cycle(db)
     finally:
+        heartbeat_task.cancel()
+        try:
+            await heartbeat_task
+        except asyncio.CancelledError:
+            pass
         # The background worker owns the persistent lease while it is running.
         if _worker_task is None or _worker_task.done():
             await _release_worker_lease(db)
@@ -971,6 +990,7 @@ async def _worker_loop() -> None:
     last_scan: float | None = None
     last_keepalive: float = 0.0
     db = None
+    heartbeat_task = None
     logger.info(
         "paper_autopilot_worker_started monitor_interval_seconds=%s scan_interval_seconds=%s identity=%s",
         monitor_interval, scan_interval, _worker_identity(),
@@ -988,6 +1008,8 @@ async def _worker_loop() -> None:
                         logger.warning("paper_autopilot_keepalive_failed error_type=%s", type(exc).__name__)
 
                 db = await get_database()
+                if heartbeat_task is None or heartbeat_task.done():
+                    heartbeat_task = asyncio.create_task(_worker_lease_heartbeat(db))
                 if not await _acquire_worker_lease(db):
                     logger.warning("paper_autopilot_worker_lease_unavailable; trading cycle blocked")
                     await asyncio.sleep(monitor_interval)
@@ -1053,6 +1075,12 @@ async def _worker_loop() -> None:
                 logger.exception("paper_autopilot_worker_error error_type=%s", type(exc).__name__)
             await asyncio.sleep(monitor_interval)
     finally:
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except asyncio.CancelledError:
+                pass
         if db is not None:
             try:
                 await _release_worker_lease(db)
