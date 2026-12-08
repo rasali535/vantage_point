@@ -45,6 +45,8 @@ def build_portfolio_snapshot(
         raise ValueError("Alpaca paper account is not ACTIVE.")
     if account.get("currency") != "USD":
         raise ValueError("Alpaca paper account currency must be USD.")
+    if account.get("crypto_status") != "ACTIVE":
+        raise ValueError("Alpaca crypto trading is not ACTIVE.")
     if any(account.get(flag) is True for flag in (
         "trading_blocked", "account_blocked", "trade_suspended_by_user"
     )):
