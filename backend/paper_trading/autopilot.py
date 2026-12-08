@@ -15,7 +15,6 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from agents.contracts import PortfolioRiskSnapshot, TradeAction
-from agents.kraken import KrakenAgent
 from markets.providers.routed_paper import RoutedPaperMarketData
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
@@ -43,7 +42,12 @@ _worker_owner = uuid.uuid4().hex
 _WORKER_LEASE_TTL_SECONDS = 90
 _WORKER_LEASE_STALE_SECONDS = 75
 _WORKER_HEARTBEAT_SECONDS = 20
-_market = RoutedPaperMarketData()
+def _build_market_provider():
+    """Build the strict symbol-routed provider; legacy provider overrides are ignored."""
+    return RoutedPaperMarketData()
+
+
+_market = _build_market_provider()
 
 DEFAULT_AUTOTRADE_PAIRS = (
     "XAU/USD,BTC/USD,ETH/USD,SOL/USD,XRP/USD"
