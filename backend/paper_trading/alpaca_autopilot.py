@@ -44,7 +44,9 @@ def _cycle_key(pair: str, candles_15m: list) -> str:
     candle = candles_15m[-1] if candles_15m else {}
     stamp = str(candle.get("timestamp") or candle.get("time") or candle.get("t") or "")
     if not stamp:
-        # Some provider adapters omit timestamps; OHLC values still provide a\n        # deterministic key for this completed candle.\n        stamp = hashlib.sha256(repr(sorted(candle.items())).encode("utf-8")).hexdigest()[:20]
+        # Some provider adapters omit timestamps; OHLC values still provide a
+        # deterministic key for this completed candle.
+        stamp = hashlib.sha256(repr(sorted(candle.items())).encode("utf-8")).hexdigest()[:20]
     raw = f"vantage-point:alpaca:momentum:{pair}:{stamp}"
     return _client_order_id(raw)
 
