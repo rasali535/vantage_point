@@ -213,7 +213,9 @@ async def execute_alpaca_momentum_signal(
         pair=pair, side="buy", quantity=quantity, client_order_id=client_id,
     )
     await _record_order(db, pair, "BUY", order, reason="15m_1h_momentum_entry", signal=signal)
-    if str(order.get("status", "")).lower() in {"filled", "partially_filled"}:
+    if str(order.get("status", "")).lower() not in {"rejected", "canceled", "expired"}:
+        # Persist protection metadata for accepted/partially-filled orders too;
+        # the next broker reconciliation will manage the position once filled.
         await db.alpaca_paper_position_controls.update_one(
             {"_id": pair},
             {"$set": {
