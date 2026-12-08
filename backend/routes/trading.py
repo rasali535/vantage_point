@@ -722,13 +722,12 @@ async def get_paper_autopilot_status(x_paper_token: str | None = Header(default=
 
 @router.post("/paper/autopilot/start")
 async def start_paper_autopilot(x_paper_token: str | None = Header(default=None)):
-    import asyncio
     _require_paper_access(x_paper_token)
     db = await get_database()
     try:
-        result = await set_autopilot_enabled(db, True)
-        asyncio.create_task(run_autopilot_once(db))
-        return result
+        # The lifespan-managed worker owns cycle scheduling and the singleton lease.
+        # Do not launch a competing one-off cycle from this endpoint.
+        return await set_autopilot_enabled(db, True)
     except PaperTradeError as exc:
         raise HTTPException(status_code=423, detail=str(exc)) from exc
 
