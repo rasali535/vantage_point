@@ -774,6 +774,11 @@ async def run_paper_autopilot_now(x_paper_token: str | None = Header(default=Non
         await set_autopilot_enabled(db, True)
         return await run_autopilot_once(db)
     except PaperTradeError as exc:
+        if "worker lease is held" in str(exc).lower():
+            raise HTTPException(status_code=409, detail={
+                "message": "An autopilot cycle is already owned by the background worker. Wait for it to finish before requesting another run.",
+                "error_code": "autopilot_worker_busy",
+            }) from exc
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
