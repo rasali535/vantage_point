@@ -156,7 +156,7 @@ def _configuration_status() -> dict:
         "read_only_diagnostics": True,
         "execution_enabled": False,
         "execution_flag_enabled": os.getenv("ALPACA_EXECUTION_ENABLED", "false").strip().lower() == "true",
-        "execution_adapter_integrated": False,
+        "execution_adapter_integrated": True,
         "live_orders_enabled": False,
     }
 

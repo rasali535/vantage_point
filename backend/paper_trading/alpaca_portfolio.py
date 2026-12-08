@@ -112,4 +112,40 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         await db.alpaca_paper_orders.replace_one(
             {"_id": order_doc["_id"]}, order_doc, upsert=True
         )
+        prior_ledger = await db.alpaca_paper_ledger.find_one({"_id": order_doc["_id"]}) or {}
+        ledger_fields = {
+            "provider": "alpaca",
+            "environment": "paper",
+            "broker_order_id": str(order["id"]),
+            "id": str(order["id"]),
+            "idempotency_key": order.get("client_order_id"),
+            "triggered_by": prior_ledger.get("triggered_by"),
+            "pair": order.get("symbol"),
+            "symbol": order.get("symbol"),
+            "side": str(order.get("side") or "").upper(),
+            "quantity": order.get("qty"),
+            "filled_quantity": order.get("filled_qty"),
+            "fill_price": order.get("filled_avg_price"),
+            "status": order.get("status"),
+            "timestamp": order.get("filled_at") or order.get("submitted_at") or snapshot["synced_at"],
+            "execution_mode": "paper",
+            "exchange_confirmed": True,
+            "exchange_order_submitted": True,
+        }
+        average_entry = prior_ledger.get("average_entry_price")
+        if (
+            str(order.get("side", "")).lower() == "sell"
+            and average_entry
+            and order.get("filled_avg_price")
+            and order.get("filled_qty")
+        ):
+            from decimal import Decimal
+            realized = (
+                (Decimal(str(order["filled_avg_price"])) - Decimal(str(average_entry)))
+                * Decimal(str(order["filled_qty"]))
+            )
+            ledger_fields["gross_realized_pnl_usd"] = str(realized)
+        await db.alpaca_paper_ledger.update_one(
+            {"_id": order_doc["_id"]}, {"$set": ledger_fields}, upsert=True
+        )
     return snapshot

@@ -97,6 +97,25 @@ class AlpacaPaperExecutionClient:
             raise AlpacaExecutionError("Alpaca returned an unexpected response.")
         return data
 
+    async def get_account(self) -> dict:
+        """Return the validated paper account used for sizing and reconciliation."""
+        return await self._get_account()
+
+    async def get_positions(self) -> list:
+        result = await self._request("GET", "/v2/positions")
+        if not isinstance(result, list):
+            raise AlpacaExecutionError("Alpaca positions response was invalid.")
+        return result
+
+    async def get_orders(self) -> list:
+        result = await self._request(
+            "GET", "/v2/orders",
+            params={"status": "all", "limit": 100, "direction": "desc"},
+        )
+        if not isinstance(result, list):
+            raise AlpacaExecutionError("Alpaca orders response was invalid.")
+        return result
+
     async def _get_account(self) -> dict:
         account = await self._request("GET", "/v2/account")
         if not isinstance(account, dict):

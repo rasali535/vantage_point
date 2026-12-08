@@ -19,6 +19,10 @@ from markets.providers.routed_paper import RoutedPaperMarketData
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
 from paper_trading.candles import completed_candles
+from paper_trading.alpaca_execution import ALLOWED_PAIRS
+from paper_trading.alpaca_autopilot import (
+    execute_alpaca_momentum_signal, manage_alpaca_protective_exits,
+)
 from paper_trading.engine import (
     PaperTradeError,
     account_equity,
@@ -701,7 +705,9 @@ async def run_autopilot_cycle(db=None) -> dict:
     }
     results = []
     market_data_pairs_checked = 0
-    risk_blocked = not bool(portfolio_gate.get("approved"))
+    # The local Mongo simulator risk gate must never govern Alpaca account funds.
+    # If Alpaca markets are configured, evaluate the local gate only for XAU/USD.
+    risk_blocked = not bool(portfolio_gate.get("approved")) and not any(pair in ALLOWED_PAIRS for pair in pairs)
     if risk_blocked:
         gate_reason = str(
             portfolio_gate.get("reason")
@@ -875,6 +881,18 @@ async def run_autopilot_cycle(db=None) -> dict:
                     ]
                     details = f"Missing response: {', '.join(missing)}."
                 failed.append((pair, details))
+            elif pair != "XAU/USD":
+                if pair in ALLOWED_PAIRS:
+                    # Always reconcile allowlisted Alpaca crypto, including HOLD
+                    # signals, so broker positions can still reach their exit logic.
+                    signal = evaluate_momentum(candles_15m, candles_1h)
+                    candidates.append((signal.confidence, pair, ticker, candles_15m, candles_1h))
+                else:
+                    results.append({
+                        "pair": pair,
+                        "decision": "UNSUPPORTED",
+                        "reason": "Alpaca market data is enabled, but this instrument is not in the guarded paper execution allowlist.",
+                    })
             elif pair in account.get("positions", {}):
                 held_items.append((pair, ticker, candles_15m, candles_1h))
             else:
@@ -903,6 +921,11 @@ async def run_autopilot_cycle(db=None) -> dict:
         candidates.sort(key=lambda item: item[0], reverse=True)
         for _, pair, ticker, candles_15m, candles_1h in candidates:
             try:
+                if pair in ALLOWED_PAIRS:
+                    results.append(await execute_alpaca_momentum_signal(
+                        db, pair, ticker, candles_15m, candles_1h
+                    ))
+                    continue
                 account = await _get_account(db)
                 account, held_prices, _ = await _mark_and_protect_positions(db, account)
                 portfolio = _portfolio_snapshot(account, held_prices)
@@ -954,7 +977,7 @@ async def run_autopilot_cycle(db=None) -> dict:
         "protective_exits": protective_exits,
         "portfolio_gate": portfolio_gate,
         "execution_mode": "paper",
-        "exchange_order_submitted": False,
+        "exchange_order_submitted": any(item.get("decision") in {"BUY_SUBMITTED", "SELL_SUBMITTED"} for item in results),
     }
     await db.paper_autopilot_runs.insert_one(dict(summary))
     return summary
@@ -1017,6 +1040,14 @@ async def _worker_loop() -> None:
                     logger.warning("paper_autopilot_worker_lease_unavailable; trading cycle blocked")
                     await asyncio.sleep(monitor_interval)
                     continue
+
+                # Monitor Alpaca soft stops independently of the 15m/1h entry scan.
+                try:
+                    protective = await manage_alpaca_protective_exits(db)
+                    if protective.get("submitted"):
+                        logger.info("alpaca_protective_monitor %s", protective)
+                except Exception as exc:
+                    logger.warning("alpaca_protective_monitor_failed error_type=%s", type(exc).__name__)
 
                 trading_configured = (
                     os.getenv("PAPER_TRADING_ENABLED", "false").lower() == "true"
