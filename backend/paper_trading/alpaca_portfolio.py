@@ -117,6 +117,9 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             "provider": "alpaca",
             "environment": "paper",
             "broker_order_id": str(order["id"]),
+            "id": str(order["id"]),
+            "idempotency_key": order.get("client_order_id"),
+            "triggered_by": prior_ledger.get("triggered_by"),
             "pair": order.get("symbol"),
             "symbol": order.get("symbol"),
             "side": order.get("side"),
@@ -141,7 +144,7 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
                 (Decimal(str(order["filled_avg_price"])) - Decimal(str(average_entry)))
                 * Decimal(str(order["filled_qty"]))
             )
-            ledger_fields["realized_pnl_usd"] = str(realized)
+            ledger_fields["gross_realized_pnl_usd"] = str(realized)
         await db.alpaca_paper_ledger.update_one(
             {"_id": order_doc["_id"]}, {"$set": ledger_fields}, upsert=True
         )
