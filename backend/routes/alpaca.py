@@ -6,13 +6,14 @@ funding, or account-configuration mutation code.
 """
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 from collections import Counter
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -293,8 +294,18 @@ async def alpaca_connection_test():
     }
 
 
+def _require_portfolio_access(token: str | None) -> None:
+    expected = (
+        os.getenv("ALPACA_PORTFOLIO_ACCESS_TOKEN", "").strip()
+        or os.getenv("PAPER_API_TOKEN", "").strip()
+    )
+    if not expected or not token or not hmac.compare_digest(expected, token):
+        raise HTTPException(status_code=401, detail="Valid portfolio access token required.")
+
+
 @router.get("/portfolio")
-async def alpaca_paper_portfolio():
+async def alpaca_paper_portfolio(x_paper_token: str | None = Header(default=None, alias="X-Paper-Token")):
+    _require_portfolio_access(x_paper_token)
     """Return the latest isolated Alpaca paper portfolio snapshot, if synchronized."""
     from database import get_database
 
@@ -312,7 +323,8 @@ async def alpaca_paper_portfolio():
 
 
 @router.post("/portfolio/sync")
-async def sync_alpaca_paper_portfolio():
+async def sync_alpaca_paper_portfolio(x_paper_token: str | None = Header(default=None, alias="X-Paper-Token")):
+    _require_portfolio_access(x_paper_token)
     """Read account, positions and recent orders; persist only isolated snapshots."""
     from database import get_database
     from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio as sync_snapshot
