@@ -6,13 +6,14 @@ funding, or account-configuration mutation code.
 """
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 from collections import Counter
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -291,3 +292,60 @@ async def alpaca_connection_test():
         "summary": {"checks_passed": passed, "checks_failed": failed, "checks_total": len(checks)},
         "checks": checks,
     }
+
+
+def _require_portfolio_access(token: str | None) -> None:
+    expected = (
+        os.getenv("ALPACA_PORTFOLIO_ACCESS_TOKEN", "").strip()
+        or os.getenv("PAPER_API_TOKEN", "").strip()
+    )
+    if not expected or not token or not hmac.compare_digest(expected, token):
+        raise HTTPException(status_code=401, detail="Valid portfolio access token required.")
+
+
+@router.get("/portfolio")
+async def alpaca_paper_portfolio(x_paper_token: str | None = Header(default=None, alias="X-Paper-Token")):
+    """Return the latest isolated Alpaca paper portfolio snapshot, if synchronized."""
+    _require_portfolio_access(x_paper_token)
+    from database import get_database
+
+    db = await get_database()
+    snapshot = await db.alpaca_paper_portfolio.find_one({"_id": "current"})
+    if not snapshot:
+        return {
+            "provider": "alpaca",
+            "environment": "paper",
+            "synchronized": False,
+            "message": "No Alpaca portfolio snapshot exists yet. Call POST /portfolio/sync.",
+        }
+    snapshot.pop("_id", None)
+    return {"synchronized": True, **snapshot}
+
+
+@router.post("/portfolio/sync")
+async def sync_alpaca_paper_portfolio(x_paper_token: str | None = Header(default=None, alias="X-Paper-Token")):
+    """Read account, positions and recent orders; persist only isolated snapshots."""
+    _require_portfolio_access(x_paper_token)
+    from database import get_database
+    from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio as sync_snapshot
+
+    config = _configuration_status()
+    if not config["configured"] or not config["paper_only"] or not config["live_execution_disabled"]:
+        raise HTTPException(status_code=503, detail="Alpaca paper-only configuration is not ready.")
+
+    try:
+        client = AlpacaReadOnlyClient()
+        db = await get_database()
+        snapshot = await sync_snapshot(db, client)
+    except (AlpacaConfigurationError, AlpacaDiagnosticsError, ValueError) as exc:
+        logger.warning("alpaca_portfolio_sync_rejected error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("alpaca_portfolio_sync_failed error_type=%s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Alpaca portfolio synchronization failed. No broker order was submitted.",
+        ) from exc
+
+    snapshot.pop("_id", None)
+    return {"synchronized": True, **snapshot}
