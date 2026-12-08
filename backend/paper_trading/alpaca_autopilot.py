@@ -18,6 +18,7 @@ from paper_trading.alpaca_execution import (
 )
 from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio
 from paper_trading.momentum_strategy import evaluate_momentum
+from paper_trading.reentry import reentry_cooldown_remaining
 from risk.engine import DeterministicRiskEngine, OrderProposal, RiskPolicy
 
 logger = logging.getLogger(__name__)
@@ -86,6 +87,9 @@ async def _record_order(db, pair: str, side: str, order: dict, *, reason: str, s
             "provider": "alpaca",
             "environment": "paper",
             "broker_order_id": order_id,
+            "id": order_id,
+            "idempotency_key": order.get("client_order_id"),
+            "triggered_by": reason,
             "pair": pair,
             "symbol": order.get("symbol") or pair,
             "side": side.upper(),
@@ -98,7 +102,7 @@ async def _record_order(db, pair: str, side: str, order: dict, *, reason: str, s
             "execution_mode": "paper",
             "exchange_confirmed": True,
             "exchange_order_submitted": True,
-            "realized_pnl_usd": (
+            "gross_realized_pnl_usd": (
                 str((_dec(order.get("filled_avg_price"), "fill price") - _dec(avg_entry_price, "average entry")) * _dec(order.get("filled_qty"), "filled quantity"))
                 if side.upper() == "SELL" and avg_entry_price and order.get("filled_avg_price") and order.get("filled_qty")
                 else None
@@ -177,6 +181,13 @@ async def execute_alpaca_momentum_signal(
 
     if signal.action != TradeAction.BUY:
         return {"pair": pair, "decision": "HOLD", "reason": signal.rationale, "timeframe": "15m+1h"}
+    last_exit = await db.alpaca_paper_ledger.find_one(
+        {"pair": pair, "side": "SELL", "status": "filled"},
+        sort=[("timestamp", -1)],
+    )
+    cooldown = reentry_cooldown_remaining([last_exit] if last_exit else [], pair)
+    if cooldown > 0:
+        return {"pair": pair, "decision": "HOLD", "reason": f"Alpaca re-entry cooldown active for {cooldown}s.", "cooldown_remaining_seconds": cooldown}
     floor = _dec(os.getenv("PAPER_AUTOTRADING_MIN_CONFIDENCE", "0.60"), "minimum confidence")
     confidence = _dec(signal.confidence, "signal confidence")
     if floor < D("0.5") or floor > 1 or confidence < floor:
