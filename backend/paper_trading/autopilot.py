@@ -879,11 +879,18 @@ async def run_autopilot_cycle(db=None) -> dict:
                     ]
                     details = f"Missing response: {', '.join(missing)}."
                 failed.append((pair, details))
-            elif pair in ALLOWED_PAIRS:
-                # Always route Alpaca symbols through their broker position/order
-                # reconciler, including HOLD signals, so broker positions can exit.
-                signal = evaluate_momentum(candles_15m, candles_1h)
-                candidates.append((signal.confidence, pair, ticker, candles_15m, candles_1h))
+            elif pair != "XAU/USD":
+                if pair in ALLOWED_PAIRS:
+                    # Always reconcile allowlisted Alpaca crypto, including HOLD
+                    # signals, so broker positions can still reach their exit logic.
+                    signal = evaluate_momentum(candles_15m, candles_1h)
+                    candidates.append((signal.confidence, pair, ticker, candles_15m, candles_1h))
+                else:
+                    results.append({
+                        "pair": pair,
+                        "decision": "UNSUPPORTED",
+                        "reason": "Alpaca market data is enabled, but this instrument is not in the guarded paper execution allowlist.",
+                    })
             elif pair in account.get("positions", {}):
                 held_items.append((pair, ticker, candles_15m, candles_1h))
             else:
