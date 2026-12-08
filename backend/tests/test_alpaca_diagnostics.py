@@ -24,7 +24,7 @@ VALID_ENV = {
 
 
 class AlpacaReadOnlyDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
-    def test_status_reports_safe_configuration_without_secret_values(self):
+    async def test_status_reports_safe_configuration_without_secret_values(self):
         with patch.dict(os.environ, VALID_ENV, clear=True):
             result = await alpaca_status()
         self.assertTrue(result["configured"])
