@@ -703,7 +703,9 @@ async def run_autopilot_cycle(db=None) -> dict:
     }
     results = []
     market_data_pairs_checked = 0
-    # The local Mongo simulator risk gate must never govern Alpaca account funds.\n    # If Alpaca markets are configured, evaluate the local gate only for XAU/USD.\n    risk_blocked = not bool(portfolio_gate.get("approved")) and not any(pair in ALLOWED_PAIRS for pair in pairs)
+    # The local Mongo simulator risk gate must never govern Alpaca account funds.
+    # If Alpaca markets are configured, evaluate the local gate only for XAU/USD.
+    risk_blocked = not bool(portfolio_gate.get("approved")) and not any(pair in ALLOWED_PAIRS for pair in pairs)
     if risk_blocked:
         gate_reason = str(
             portfolio_gate.get("reason")
