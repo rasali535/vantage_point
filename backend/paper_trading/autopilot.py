@@ -19,6 +19,8 @@ from markets.providers.routed_paper import RoutedPaperMarketData
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
 from paper_trading.candles import completed_candles
+from paper_trading.alpaca_execution import ALLOWED_PAIRS
+from paper_trading.alpaca_autopilot import execute_alpaca_momentum_signal
 from paper_trading.engine import (
     PaperTradeError,
     account_equity,
@@ -159,7 +161,7 @@ async def _record_event(db, event: dict) -> None:
         "_id": record_id,
         "timestamp": timestamp,
         "execution_mode": "paper",
-        "exchange_order_submitted": False,
+        "exchange_order_submitted": any(item.get("decision") in {"BUY_SUBMITTED", "SELL_SUBMITTED"} for item in results),
         **event,
     }
     try:
@@ -701,7 +703,7 @@ async def run_autopilot_cycle(db=None) -> dict:
     }
     results = []
     market_data_pairs_checked = 0
-    risk_blocked = not bool(portfolio_gate.get("approved"))
+    # The local Mongo simulator risk gate must never govern Alpaca account funds.\n    # If Alpaca markets are configured, evaluate the local gate only for XAU/USD.\n    risk_blocked = not bool(portfolio_gate.get("approved")) and not any(pair in ALLOWED_PAIRS for pair in pairs)
     if risk_blocked:
         gate_reason = str(
             portfolio_gate.get("reason")
@@ -875,6 +877,11 @@ async def run_autopilot_cycle(db=None) -> dict:
                     ]
                     details = f"Missing response: {', '.join(missing)}."
                 failed.append((pair, details))
+            elif pair in ALLOWED_PAIRS:
+                # Always route Alpaca symbols through their broker position/order
+                # reconciler, including HOLD signals, so broker positions can exit.
+                signal = evaluate_momentum(candles_15m, candles_1h)
+                candidates.append((signal.confidence, pair, ticker, candles_15m, candles_1h))
             elif pair in account.get("positions", {}):
                 held_items.append((pair, ticker, candles_15m, candles_1h))
             else:
@@ -903,6 +910,11 @@ async def run_autopilot_cycle(db=None) -> dict:
         candidates.sort(key=lambda item: item[0], reverse=True)
         for _, pair, ticker, candles_15m, candles_1h in candidates:
             try:
+                if pair in ALLOWED_PAIRS:
+                    results.append(await execute_alpaca_momentum_signal(
+                        db, pair, ticker, candles_15m, candles_1h
+                    ))
+                    continue
                 account = await _get_account(db)
                 account, held_prices, _ = await _mark_and_protect_positions(db, account)
                 portfolio = _portfolio_snapshot(account, held_prices)
