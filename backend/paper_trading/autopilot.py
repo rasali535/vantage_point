@@ -16,8 +16,7 @@ from pymongo.errors import DuplicateKeyError
 
 from agents.contracts import PortfolioRiskSnapshot, TradeAction
 from agents.kraken import KrakenAgent
-from markets.providers.exness_paper import ExnessPaperMarketData
-from markets.providers.twelve_data import TwelveDataPaperMarketData
+from markets.providers.routed_paper import RoutedPaperMarketData
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
 from paper_trading.candles import completed_candles
@@ -41,25 +40,10 @@ QTY_STEP = D("0.00000001")
 _worker_task: asyncio.Task | None = None
 _cycle_lock = asyncio.Lock()
 _worker_owner = uuid.uuid4().hex
-def _build_market_provider():
-    provider = os.getenv("PAPER_MARKET_DATA_PROVIDER", "exness").strip().lower()
-    if provider == "exness":
-        return ExnessPaperMarketData()
-    if provider == "twelve_data":
-        return TwelveDataPaperMarketData()
-    if provider in {"yahoo", "kraken", "global_macro"}:
-        return KrakenAgent()
-    raise RuntimeError("PAPER_MARKET_DATA_PROVIDER must be exness, twelve_data, or yahoo.")
-
-
-_market = _build_market_provider()
+_market = RoutedPaperMarketData()
 
 DEFAULT_AUTOTRADE_PAIRS = (
-    "EUR/USD,GBP/USD,USD/JPY,AUD/USD,USD/CAD,USD/CHF,EUR/GBP,EUR/JPY,"
-    "AUD/JPY,EUR/CHF,EUR/AUD,EUR/CAD,"
-    "XAU/USD,XAG/USD,XPT/USD,XCU/USD,"
-    "SPX500/USD,NAS100/USD,US30/USD,GER40/USD,"
-    "BTC/USD,ETH/USD,SOL/USD,XRP/USD"
+    "XAU/USD,BTC/USD,ETH/USD,SOL/USD,XRP/USD"
 )
 
 
@@ -100,9 +84,9 @@ def configured_pairs() -> list[str]:
     pairs = list(dict.fromkeys(item.strip().upper() for item in raw.split(",") if item.strip()))
     if (
         not pairs or len(pairs) > 25
-        or any(not is_supported_paper_pair(pair) for pair in pairs)
+        or any(not _market.supports_pair(pair) for pair in pairs)
     ):
-        raise PaperTradeError("The paper autopilot accepts 1–25 Forex or USD-quoted spot pairs only.")
+        raise PaperTradeError("The paper autopilot accepts only XAU/USD via Exness and explicitly enabled Alpaca USD assets.")
     return pairs
 
 
