@@ -20,7 +20,9 @@ from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
 from paper_trading.candles import completed_candles
 from paper_trading.alpaca_execution import ALLOWED_PAIRS
-from paper_trading.alpaca_autopilot import execute_alpaca_momentum_signal
+from paper_trading.alpaca_autopilot import (
+    execute_alpaca_momentum_signal, manage_alpaca_protective_exits,
+)
 from paper_trading.engine import (
     PaperTradeError,
     account_equity,
@@ -1038,6 +1040,14 @@ async def _worker_loop() -> None:
                     logger.warning("paper_autopilot_worker_lease_unavailable; trading cycle blocked")
                     await asyncio.sleep(monitor_interval)
                     continue
+
+                # Monitor Alpaca soft stops independently of the 15m/1h entry scan.
+                try:
+                    protective = await manage_alpaca_protective_exits(db)
+                    if protective.get("submitted"):
+                        logger.info("alpaca_protective_monitor %s", protective)
+                except Exception as exc:
+                    logger.warning("alpaca_protective_monitor_failed error_type=%s", type(exc).__name__)
 
                 trading_configured = (
                     os.getenv("PAPER_TRADING_ENABLED", "false").lower() == "true"
