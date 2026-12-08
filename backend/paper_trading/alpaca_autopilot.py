@@ -186,7 +186,9 @@ async def execute_alpaca_momentum_signal(
         )
         await _record_order(db, pair, "SELL", order, reason=exit_reason, signal=signal, avg_entry_price=broker_position.get("avg_entry_price"))
         await sync_alpaca_paper_portfolio(db, client)
-        return {"pair": pair, "decision": "SELL_SUBMITTED", "reason": exit_reason, "broker_order_id": order.get("id"), "broker_status": order.get("status"), "quantity": str(qty)}
+        status = str(order.get("status", "")).lower()
+        decision = "SELL_NOT_FILLED" if status in {"rejected", "canceled", "expired"} else "SELL_SUBMITTED"
+        return {"pair": pair, "decision": decision, "reason": exit_reason, "broker_order_id": order.get("id"), "broker_status": order.get("status"), "quantity": str(qty)}
 
     if signal.action != TradeAction.BUY:
         return {"pair": pair, "decision": "HOLD", "reason": signal.rationale, "timeframe": "15m+1h"}
@@ -280,8 +282,10 @@ async def execute_alpaca_momentum_signal(
             upsert=True,
         )
     await sync_alpaca_paper_portfolio(db, client)
+    status = str(order.get("status", "")).lower()
+    decision = "BUY_NOT_FILLED" if status in {"rejected", "canceled", "expired"} else "BUY_SUBMITTED"
     return {
-        "pair": pair, "decision": "BUY_SUBMITTED",
+        "pair": pair, "decision": decision,
         "broker_order_id": order.get("id"), "broker_status": order.get("status"),
         "client_order_id": client_id, "quantity": str(quantity),
         "timeframe": "15m+1h", "confidence": str(confidence),
