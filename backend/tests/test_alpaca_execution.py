@@ -1,0 +1,79 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from paper_trading.alpaca_execution import (
+    ALLOWED_PAIRS, AlpacaExecutionDisabled, AlpacaExecutionError,
+    AlpacaPaperExecutionClient, _client_order_id,
+)
+
+
+class AlpacaExecutionSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.env = patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }, clear=False)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def test_execution_is_disabled_by_default(self):
+        with patch.dict(os.environ, {"ALPACA_EXECUTION_ENABLED": "false"}):
+            with self.assertRaises(AlpacaExecutionDisabled):
+                AlpacaPaperExecutionClient()
+
+    def test_missing_execution_flag_is_disabled(self):
+        with patch.dict(os.environ):
+            os.environ.pop("ALPACA_EXECUTION_ENABLED", None)
+            with self.assertRaises(AlpacaExecutionDisabled):
+                AlpacaPaperExecutionClient()
+
+    def test_live_endpoint_is_rejected(self):
+        with patch.dict(os.environ, {"ALPACA_BASE_URL": "https://api.alpaca.markets"}):
+            with self.assertRaises(AlpacaExecutionDisabled):
+                AlpacaPaperExecutionClient()
+
+    def test_live_flag_must_be_false(self):
+        with patch.dict(os.environ, {"ALPACA_LIVE_ENABLED": "true"}):
+            with self.assertRaises(AlpacaExecutionDisabled):
+                AlpacaPaperExecutionClient()
+
+    def test_only_initial_crypto_allowlist_is_supported(self):
+        self.assertEqual(ALLOWED_PAIRS, {"BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"})
+
+    def test_client_order_id_is_stable_and_bounded(self):
+        raw = "autopilot:entry:BTC/USD:" + "x" * 80
+        first = _client_order_id(raw)
+        second = _client_order_id(raw)
+        self.assertEqual(first, second)
+        self.assertLessEqual(len(first), 48)
+
+    def test_invalid_client_order_id_is_rejected(self):
+        with self.assertRaises(AlpacaExecutionError):
+            _client_order_id("")
+
+
+class AlpacaExecutionAsyncSafetyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disallowed_pair_never_submits(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+            with self.assertRaisesRegex(AlpacaExecutionError, "allowlist"):
+                await client.submit_market_order(
+                    pair="XAU/USD", side="buy", quantity="0.01",
+                    client_order_id="gold-entry-1",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

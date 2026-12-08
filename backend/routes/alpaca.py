@@ -137,6 +137,7 @@ def _configuration_status() -> dict:
         "ALPACA_DATA_URL",
         "ALPACA_PAPER_ONLY",
         "ALPACA_LIVE_ENABLED",
+        "ALPACA_EXECUTION_ENABLED",
     )
     present = {name: bool(os.getenv(name, "").strip()) for name in names}
     paper_flag = os.getenv("ALPACA_PAPER_ONLY", "").strip().lower() == "true"
@@ -145,7 +146,7 @@ def _configuration_status() -> dict:
     data_url = os.getenv("ALPACA_DATA_URL", MARKET_DATA_URL).strip().rstrip("/")
     return {
         "provider": "alpaca",
-        "configured": all(present.values()),
+        "configured": all(present[name] for name in names if name != "ALPACA_EXECUTION_ENABLED"),
         "variables_present": present,
         "paper_only": paper_flag,
         "live_execution_disabled": live_flag,
@@ -153,6 +154,8 @@ def _configuration_status() -> dict:
         "market_data_endpoint_configured": data_url == MARKET_DATA_URL,
         "read_only_diagnostics": True,
         "execution_enabled": False,
+        "execution_flag_enabled": os.getenv("ALPACA_EXECUTION_ENABLED", "false").strip().lower() == "true",
+        "execution_adapter_integrated": False,
         "live_orders_enabled": False,
     }
 
