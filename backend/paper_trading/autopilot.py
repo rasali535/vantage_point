@@ -161,7 +161,7 @@ async def _record_event(db, event: dict) -> None:
         "_id": record_id,
         "timestamp": timestamp,
         "execution_mode": "paper",
-        "exchange_order_submitted": any(item.get("decision") in {"BUY_SUBMITTED", "SELL_SUBMITTED"} for item in results),
+        "exchange_order_submitted": False,
         **event,
     }
     try:
@@ -966,7 +966,7 @@ async def run_autopilot_cycle(db=None) -> dict:
         "protective_exits": protective_exits,
         "portfolio_gate": portfolio_gate,
         "execution_mode": "paper",
-        "exchange_order_submitted": False,
+        "exchange_order_submitted": any(item.get("decision") in {"BUY_SUBMITTED", "SELL_SUBMITTED"} for item in results),
     }
     await db.paper_autopilot_runs.insert_one(dict(summary))
     return summary
