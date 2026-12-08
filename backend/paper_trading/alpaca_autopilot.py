@@ -44,7 +44,7 @@ def _cycle_key(pair: str, candles_15m: list) -> str:
     candle = candles_15m[-1] if candles_15m else {}
     stamp = str(candle.get("timestamp") or candle.get("time") or candle.get("t") or "")
     if not stamp:
-        raise AlpacaExecutionError("Completed candle timestamp is required for idempotent execution.")
+        # Some provider adapters omit timestamps; OHLC values still provide a\n        # deterministic key for this completed candle.\n        stamp = hashlib.sha256(repr(sorted(candle.items())).encode("utf-8")).hexdigest()[:20]
     raw = f"vantage-point:alpaca:momentum:{pair}:{stamp}"
     return _client_order_id(raw)
 
@@ -131,7 +131,7 @@ async def execute_alpaca_momentum_signal(
         exit_reason = (
             "stop_loss" if stop is not None and mark <= stop else
             "take_profit" if target is not None and mark >= target else
-            "momentum_reversal" if signal.action != TradeAction.BUY else None
+            "momentum_reversal" if "Bearish trend detected" in str(signal.rationale) else None
         )
         if not exit_reason:
             return {"pair": pair, "decision": "HOLD", "reason": "Alpaca position reconciled; 15m/1h momentum remains constructive."}
