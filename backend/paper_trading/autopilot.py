@@ -25,7 +25,6 @@ from paper_trading.engine import (
     evaluate_protective_triggers,
     initial_account,
     instrument_category,
-    is_supported_paper_pair,
     simulate_order,
 )
 from risk.engine import DeterministicRiskEngine, RiskPolicy
