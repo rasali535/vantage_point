@@ -973,9 +973,9 @@ async def run_autopilot_once(db=None) -> dict:
             await heartbeat_task
         except asyncio.CancelledError:
             pass
-        # The background worker owns the persistent lease while it is running.
-        if _worker_task is None or _worker_task.done():
-            await _release_worker_lease(db)
+        # This invocation acquired the lease itself; release it regardless of
+        # whether the background worker task exists (it may have been waiting).
+        await _release_worker_lease(db)
 
 
 async def _worker_loop() -> None:
