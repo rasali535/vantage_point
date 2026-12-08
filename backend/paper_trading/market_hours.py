@@ -97,20 +97,28 @@ def market_entry_block_reason(
         if ( "*" in window["pairs"] or pair in window["pairs"] ) and window["start"] <= now < window["end"]:
             return "Broker holiday/early-close blackout window is active."
 
-    # Crypto trades continuously; it still must pass quote/candle freshness below.
-    crypto_pairs = {f"{base}/USD" for base in ("BTC", "ETH", "SOL", "XRP", "DOGE", "LTC", "BCH", "AVAX", "LINK")}
-    if pair in crypto_pairs:
-        pass
-    elif pair != "XAU/USD":
+    # Keep asset classification independent of provider routing. This gate is
+    # also exercised for FX instruments even when the active Alpaca adapter
+    # does not currently enable FX data.
+    crypto_bases = {"BTC", "ETH", "SOL", "XRP", "DOGE", "LTC", "BCH", "AVAX", "LINK"}
+    base, separator, quote = pair.partition("/")
+    is_crypto = bool(separator and quote == "USD" and base in crypto_bases)
+    is_gold = pair == "XAU/USD"
+    fx_currencies = {
+        "USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD",
+        "SEK", "NOK", "DKK", "SGD", "HKD", "CNH", "MXN", "ZAR",
+        "TRY", "PLN", "HUF", "CZK", "ILS", "THB", "AED",
+    }
+    is_fx = bool(separator and base in fx_currencies and quote in fx_currencies and base != quote)
+    if not (is_crypto or is_gold or is_fx):
         return "US equity session validation is not enabled yet; new equity entries fail closed."
 
-    metal = pair == "XAU/USD"
-    # Exness trading server schedule is UTC. Use the earlier conservative close
-    # for metals because holiday schedules can shorten their Friday session.
-    if pair in crypto_pairs:
+    # Crypto trades continuously. Exness gold and FX sessions use conservative
+    # UTC weekly boundaries; provider routing is handled separately.
+    if is_crypto:
         friday_close = None
     else:
-        friday_close = time(19, 45)
+        friday_close = time(19, 45) if is_gold else time(21, 0)
     if friday_close is not None:
         friday_cutoff = (datetime.combine(now.date(), friday_close, tzinfo=timezone.utc)
                          - timedelta(minutes=buffer_minutes))
@@ -118,8 +126,9 @@ def market_entry_block_reason(
             return f"Friday entry cutoff reached ({buffer_minutes}m before the conservative {friday_close.strftime('%H:%M')} UTC close)."
         if now.weekday() == 5:
             return "Weekend market closure; new entries are blocked."
-        if now.weekday() == 6 and now.time() < time(23, 5):
-            return "Sunday gold session has not reopened (conservative reopen 23:05 UTC)."
+        reopen = time(23, 5) if is_gold else time(21, 5)
+        if now.weekday() == 6 and now.time() < reopen:
+            return f"Sunday session has not reopened (conservative reopen {reopen.strftime('%H:%M')} UTC)."
 
     # Twelve Data's paper adapter deliberately uses the latest M15 candle
     # close as a quote proxy to conserve API credits. Its timestamp is the
