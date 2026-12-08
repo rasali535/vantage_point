@@ -34,10 +34,7 @@ _technical_agent = TechnicalAnalystAgent()
 _watchboard_cache: Dict[str, Any] = {"updated_at": 0.0, "tickers": []}
 
 WATCHBOARD_PAIRS = (
-    "EUR/USD", "GBP/USD", "USD/JPY", "AUD/USD",
-    "XAU/USD", "XAG/USD", "XPT/USD", "XCU/USD",
-    "SPX500/USD", "NAS100/USD", "US30/USD", "GER40/USD",
-    "BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD",
+    "XAU/USD", "BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD",
 )
 
 
@@ -173,7 +170,8 @@ async def get_market_overview(pair: str = "XAU/USD", interval: int = 5):
             except Exception:
                 return None
 
-        items = await asyncio.gather(*(_one(sym) for sym in WATCHBOARD_PAIRS))
+        enabled_symbols = [sym for sym in WATCHBOARD_PAIRS if agent.supports_pair(sym)]
+        items = await asyncio.gather(*(_one(sym) for sym in enabled_symbols))
         valid = [item for item in items if item is not None]
         if valid:
             _watchboard_cache["updated_at"] = now
@@ -186,7 +184,13 @@ async def get_market_overview(pair: str = "XAU/USD", interval: int = 5):
             _fetch_watchboard(),
         )
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Live market overview failed for {cleaned_pair}: {exc}") from exc
+        request_id = uuid.uuid4().hex
+        logger.exception("market_overview_failed request_id=%s pair=%s provider=%s error_type=%s",
+                         request_id, cleaned_pair, type(agent).__name__, type(exc).__name__)
+        raise HTTPException(status_code=503, detail={
+            "message": f"Market data is temporarily unavailable for {cleaned_pair}.",
+            "error_code": "market_data_unavailable", "request_id": request_id,
+        }) from exc
 
     return {
         "pair": cleaned_pair,
@@ -718,13 +722,12 @@ async def get_paper_autopilot_status(x_paper_token: str | None = Header(default=
 
 @router.post("/paper/autopilot/start")
 async def start_paper_autopilot(x_paper_token: str | None = Header(default=None)):
-    import asyncio
     _require_paper_access(x_paper_token)
     db = await get_database()
     try:
-        result = await set_autopilot_enabled(db, True)
-        asyncio.create_task(run_autopilot_once(db))
-        return result
+        # The lifespan-managed worker owns cycle scheduling and the singleton lease.
+        # Do not launch a competing one-off cycle from this endpoint.
+        return await set_autopilot_enabled(db, True)
     except PaperTradeError as exc:
         raise HTTPException(status_code=423, detail=str(exc)) from exc
 
@@ -770,6 +773,11 @@ async def run_paper_autopilot_now(x_paper_token: str | None = Header(default=Non
         await set_autopilot_enabled(db, True)
         return await run_autopilot_once(db)
     except PaperTradeError as exc:
+        if "worker lease is held" in str(exc).lower():
+            raise HTTPException(status_code=409, detail={
+                "message": "An autopilot cycle is already owned by the background worker. Wait for it to finish before requesting another run.",
+                "error_code": "autopilot_worker_busy",
+            }) from exc
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 

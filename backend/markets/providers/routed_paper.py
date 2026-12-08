@@ -7,8 +7,9 @@ fallback.
 from __future__ import annotations
 
 from typing import Any
+import os
 
-from markets.providers.alpaca_market_data import AlpacaMarketData, AlpacaMarketDataError
+from markets.providers.alpaca_market_data import AlpacaMarketData, AlpacaMarketDataError, CRYPTO_BASES
 from markets.providers.exness_paper import ExnessPaperMarketData
 
 
@@ -39,13 +40,27 @@ class RoutedPaperMarketData:
         )
 
     def supports_pair(self, pair: str) -> bool:
+        """Check the configured allowlist without requiring API credentials.
+
+        This method is used while building the scan universe, so it must be
+        deterministic in CI and before credentials are loaded. Actual provider
+        construction and credential validation happen only when data is fetched.
+        """
         normalized = str(pair).strip().upper()
         if normalized == GOLD_PAIR:
             return True
         try:
-            return bool(self._alpaca_provider().supports_pair(normalized))
-        except Exception:
+            _, base, asset_class = AlpacaMarketData._normalize_pair(normalized)
+        except AlpacaMarketDataError:
             return False
+        if asset_class == "crypto":
+            return base in CRYPTO_BASES
+        equity_symbols = {
+            item.strip().upper()
+            for item in os.getenv("ALPACA_EQUITY_SYMBOLS", "").split(",")
+            if item.strip()
+        }
+        return base in equity_symbols
 
     async def get_ticker(self, pair: str) -> dict[str, Any]:
         return await self.provider_for(pair).get_ticker(pair)

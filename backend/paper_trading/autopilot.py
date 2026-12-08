@@ -15,9 +15,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from agents.contracts import PortfolioRiskSnapshot, TradeAction
-from agents.kraken import KrakenAgent
-from markets.providers.exness_paper import ExnessPaperMarketData
-from markets.providers.twelve_data import TwelveDataPaperMarketData
+from markets.providers.routed_paper import RoutedPaperMarketData
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
 from paper_trading.candles import completed_candles
@@ -27,7 +25,6 @@ from paper_trading.engine import (
     evaluate_protective_triggers,
     initial_account,
     instrument_category,
-    is_supported_paper_pair,
     simulate_order,
 )
 from risk.engine import DeterministicRiskEngine, RiskPolicy
@@ -41,25 +38,18 @@ QTY_STEP = D("0.00000001")
 _worker_task: asyncio.Task | None = None
 _cycle_lock = asyncio.Lock()
 _worker_owner = uuid.uuid4().hex
+_WORKER_LEASE_TTL_SECONDS = 90
+_WORKER_LEASE_STALE_SECONDS = 75
+_WORKER_HEARTBEAT_SECONDS = 20
 def _build_market_provider():
-    provider = os.getenv("PAPER_MARKET_DATA_PROVIDER", "exness").strip().lower()
-    if provider == "exness":
-        return ExnessPaperMarketData()
-    if provider == "twelve_data":
-        return TwelveDataPaperMarketData()
-    if provider in {"yahoo", "kraken", "global_macro"}:
-        return KrakenAgent()
-    raise RuntimeError("PAPER_MARKET_DATA_PROVIDER must be exness, twelve_data, or yahoo.")
+    """Build the strict symbol-routed provider; legacy provider overrides are ignored."""
+    return RoutedPaperMarketData()
 
 
 _market = _build_market_provider()
 
 DEFAULT_AUTOTRADE_PAIRS = (
-    "EUR/USD,GBP/USD,USD/JPY,AUD/USD,USD/CAD,USD/CHF,EUR/GBP,EUR/JPY,"
-    "AUD/JPY,EUR/CHF,EUR/AUD,EUR/CAD,"
-    "XAU/USD,XAG/USD,XPT/USD,XCU/USD,"
-    "SPX500/USD,NAS100/USD,US30/USD,GER40/USD,"
-    "BTC/USD,ETH/USD,SOL/USD,XRP/USD"
+    "XAU/USD,BTC/USD,ETH/USD,SOL/USD,XRP/USD"
 )
 
 
@@ -100,9 +90,9 @@ def configured_pairs() -> list[str]:
     pairs = list(dict.fromkeys(item.strip().upper() for item in raw.split(",") if item.strip()))
     if (
         not pairs or len(pairs) > 25
-        or any(not is_supported_paper_pair(pair) for pair in pairs)
+        or any(not _market.supports_pair(pair) for pair in pairs)
     ):
-        raise PaperTradeError("The paper autopilot accepts 1–25 Forex or USD-quoted spot pairs only.")
+        raise PaperTradeError("The paper autopilot accepts only XAU/USD via Exness and explicitly enabled Alpaca USD assets.")
     return pairs
 
 
@@ -440,7 +430,7 @@ def _worker_lease_diagnostic(db, lease: dict | None, now: datetime) -> dict:
 async def _acquire_worker_lease(db) -> bool:
     """Acquire or renew the singleton worker lease; persist heartbeat state for diagnosis."""
     now = _utcnow()
-    expires = now + timedelta(seconds=600)
+    expires = now + timedelta(seconds=_WORKER_LEASE_TTL_SECONDS)
     fields = {
         "owner": _worker_owner,
         "worker_identity": _worker_identity(),
@@ -459,6 +449,7 @@ async def _acquire_worker_lease(db) -> bool:
             "_id": "singleton",
             "$or": [
                 {"expires_at": {"$lte": now}},
+                {"heartbeat_at": {"$lte": now - timedelta(seconds=_WORKER_LEASE_STALE_SECONDS)}},
                 {"owner": _worker_owner},
             ],
         },
@@ -473,6 +464,15 @@ async def _acquire_worker_lease(db) -> bool:
         details = _worker_lease_diagnostic(db, existing, now)
         logger.warning("paper_autopilot_worker_lease_conflict %s", details)
     return acquired
+
+
+async def _worker_lease_heartbeat(db) -> None:
+    """Renew the lease independently while a potentially long market cycle runs."""
+    while True:
+        await asyncio.sleep(_WORKER_HEARTBEAT_SECONDS)
+        if not await _acquire_worker_lease(db):
+            logger.error("paper_autopilot_worker_lease_lost; stopping heartbeat")
+            return
 
 
 async def _release_worker_lease(db) -> None:
@@ -966,13 +966,19 @@ async def run_autopilot_once(db=None) -> dict:
         db = await get_database()
     if not await _acquire_worker_lease(db):
         raise PaperTradeError("Autopilot worker lease is held by another instance; cycle blocked.")
+    heartbeat_task = asyncio.create_task(_worker_lease_heartbeat(db))
     try:
         async with _cycle_lock:
             return await run_autopilot_cycle(db)
     finally:
-        # The background worker owns the persistent lease while it is running.
-        if _worker_task is None or _worker_task.done():
-            await _release_worker_lease(db)
+        heartbeat_task.cancel()
+        try:
+            await heartbeat_task
+        except asyncio.CancelledError:
+            pass
+        # This invocation acquired the lease itself; release it regardless of
+        # whether the background worker task exists (it may have been waiting).
+        await _release_worker_lease(db)
 
 
 async def _worker_loop() -> None:
@@ -987,6 +993,7 @@ async def _worker_loop() -> None:
     last_scan: float | None = None
     last_keepalive: float = 0.0
     db = None
+    heartbeat_task = None
     logger.info(
         "paper_autopilot_worker_started monitor_interval_seconds=%s scan_interval_seconds=%s identity=%s",
         monitor_interval, scan_interval, _worker_identity(),
@@ -1004,6 +1011,8 @@ async def _worker_loop() -> None:
                         logger.warning("paper_autopilot_keepalive_failed error_type=%s", type(exc).__name__)
 
                 db = await get_database()
+                if heartbeat_task is None or heartbeat_task.done():
+                    heartbeat_task = asyncio.create_task(_worker_lease_heartbeat(db))
                 if not await _acquire_worker_lease(db):
                     logger.warning("paper_autopilot_worker_lease_unavailable; trading cycle blocked")
                     await asyncio.sleep(monitor_interval)
@@ -1069,6 +1078,12 @@ async def _worker_loop() -> None:
                 logger.exception("paper_autopilot_worker_error error_type=%s", type(exc).__name__)
             await asyncio.sleep(monitor_interval)
     finally:
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            try:
+                await heartbeat_task
+            except asyncio.CancelledError:
+                pass
         if db is not None:
             try:
                 await _release_worker_lease(db)

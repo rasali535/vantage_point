@@ -127,7 +127,7 @@ class AlpacaMarketData:
         normalized, symbol, asset_class = self._normalize_pair(pair)
         if not self.supports_pair(normalized):
             raise AlpacaMarketDataError(f"{normalized} is not enabled for Alpaca market data.")
-        timeframe = "1Hour" if interval >= 60 else "15Min"
+        timeframe = {1: "1Min", 5: "5Min", 15: "15Min", 30: "30Min", 60: "1Hour"}.get(int(interval), "15Min")
         if asset_class == "crypto":
             payload = await self._get(
                 f"{self.data_url}/v1beta3/crypto/us/bars",
