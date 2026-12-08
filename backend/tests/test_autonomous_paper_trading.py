@@ -52,7 +52,7 @@ class AutonomousPaperSizingTests(unittest.TestCase):
         self.assertGreater(len(pairs), 1)
         self.assertEqual(pairs, ["XAU/USD", "BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"])
 
-    def test_configured_pairs_support_forex_metals_indices_and_crypto_symbols(self):
+    def test_configured_pairs_accept_gold_and_enabled_alpaca_assets(self):
         with patch.dict(os.environ, {"PAPER_AUTOTRADE_PAIRS": "XAU/USD,BTC/USD,ETH/USD"}, clear=False):
             self.assertEqual(configured_pairs(), ["XAU/USD", "BTC/USD", "ETH/USD"])
 
