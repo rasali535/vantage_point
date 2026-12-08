@@ -9,7 +9,8 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
             "status": "ACTIVE", "currency": "USD", "cash": "1000",
             "portfolio_value": "1250", "equity": "1250",
             "trading_blocked": False, "account_blocked": False,
-            "trade_suspended_by_user": False, "crypto_status": "ACTIVE",\n            "api_secret": "must-not-persist",
+            "trade_suspended_by_user": False, "crypto_status": "ACTIVE",
+            "api_secret": "must-not-persist",
         }
 
     def test_snapshot_is_paper_only_and_excludes_unapproved_fields(self):
