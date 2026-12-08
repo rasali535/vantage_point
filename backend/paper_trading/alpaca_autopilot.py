@@ -92,6 +92,7 @@ async def _record_order(db, pair: str, side: str, order: dict, *, reason: str, s
             "quantity": order.get("qty"),
             "filled_quantity": order.get("filled_qty"),
             "fill_price": order.get("filled_avg_price"),
+            "average_entry_price": str(avg_entry_price) if avg_entry_price is not None else None,
             "status": order.get("status"),
             "timestamp": order.get("filled_at") or order.get("submitted_at") or datetime.now(timezone.utc).isoformat(),
             "execution_mode": "paper",
