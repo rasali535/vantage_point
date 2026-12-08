@@ -1,0 +1,234 @@
+"""Isolated Alpaca paper momentum execution lifecycle.
+
+All broker state and execution projections live in Alpaca-specific collections.
+This module never reads or writes the MongoDB local simulator collections.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_DOWN
+
+from agents.contracts import TradeAction
+from paper_trading.alpaca_execution import (
+    ALLOWED_PAIRS, AlpacaExecutionDisabled, AlpacaExecutionError,
+    AlpacaPaperExecutionClient, _client_order_id,
+)
+from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio
+from paper_trading.momentum_strategy import evaluate_momentum
+from risk.engine import DeterministicRiskEngine, OrderProposal, RiskPolicy
+
+logger = logging.getLogger(__name__)
+D = Decimal
+QTY_STEP = D("0.00000001")
+
+
+def _dec(value, field: str) -> Decimal:
+    try:
+        result = D(str(value))
+    except Exception as exc:
+        raise AlpacaExecutionError(f"Invalid {field}.") from exc
+    if not result.is_finite():
+        raise AlpacaExecutionError(f"Invalid {field}.")
+    return result
+
+
+def _risk_policy() -> RiskPolicy:
+    from paper_trading.autopilot import _active_risk_policy
+    return _active_risk_policy()
+
+
+def _cycle_key(pair: str, candles_15m: list) -> str:
+    candle = candles_15m[-1] if candles_15m else {}
+    stamp = str(candle.get("timestamp") or candle.get("time") or candle.get("t") or "")
+    if not stamp:
+        raise AlpacaExecutionError("Completed candle timestamp is required for idempotent execution.")
+    raw = f"vantage-point:alpaca:momentum:{pair}:{stamp}"
+    return _client_order_id(raw)
+
+
+async def _record_order(db, pair: str, side: str, order: dict, *, reason: str, signal=None):
+    order_id = str(order.get("id") or "")
+    if not order_id:
+        raise AlpacaExecutionError("Alpaca order response did not contain an order id.")
+    doc = {
+        "_id": order_id,
+        "provider": "alpaca",
+        "environment": "paper",
+        "pair": pair,
+        "side": side.upper(),
+        "reason": reason,
+        "client_order_id": order.get("client_order_id"),
+        "status": order.get("status"),
+        "order": order,
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "strategy": "15m_1h_momentum",
+        "advisory_only": True,
+    }
+    await db.alpaca_paper_orders.replace_one({"_id": order_id}, doc, upsert=True)
+    await db.alpaca_paper_execution_events.update_one(
+        {"_id": order_id},
+        {"$setOnInsert": {
+            **doc,
+            "event_type": "broker_order_observed",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "signal_confidence": str(signal.confidence) if signal else None,
+        }},
+        upsert=True,
+    )
+    return doc
+
+
+def _open_order_for_pair(snapshot: dict, pair: str) -> bool:
+    active = {"new", "accepted", "pending_new", "partially_filled",
+              "pending_cancel", "pending_replace"}
+    return any(
+        item.get("symbol") == pair and item.get("status") in active
+        for item in snapshot.get("orders", [])
+    )
+
+
+async def execute_alpaca_momentum_signal(
+    db, pair: str, ticker: dict, candles_15m: list, candles_1h: list,
+) -> dict:
+    """Reconcile and manage one allowlisted crypto symbol using Alpaca paper only."""
+    pair = str(pair).strip().upper()
+    if pair not in ALLOWED_PAIRS:
+        return {"pair": pair, "decision": "UNSUPPORTED", "reason": "Pair is not in the Alpaca execution allowlist."}
+
+    client = AlpacaPaperExecutionClient()
+    account = await client._get_account()
+    positions = await client.get_positions()
+    orders = await client.get_orders()
+    if not isinstance(positions, list) or not isinstance(orders, list):
+        raise AlpacaExecutionError("Alpaca position/order reconciliation response was invalid.")
+
+    # Persist the broker's actual state before making any strategy decision.
+    snapshot = await sync_alpaca_paper_portfolio(db, client)
+    broker_position = next(
+        (p for p in positions if isinstance(p, dict) and p.get("symbol") == pair),
+        None,
+    )
+    if _open_order_for_pair(snapshot, pair):
+        return {"pair": pair, "decision": "RECONCILING", "reason": "An Alpaca order is still open; no duplicate order will be submitted."}
+
+    signal = evaluate_momentum(candles_15m, candles_1h)
+    bid = _dec(ticker.get("bid") or ticker.get("last"), "bid")
+    ask = _dec(ticker.get("ask") or ticker.get("last"), "ask")
+    mark = _dec(ticker.get("last") or ticker.get("bid") or ticker.get("ask"), "last")
+    if min(bid, ask, mark) <= 0 or ask < bid:
+        raise AlpacaExecutionError("Alpaca execution refused an invalid or crossed market quote.")
+
+    if broker_position:
+        qty = _dec(broker_position.get("qty_available") or broker_position.get("qty"), "available position quantity")
+        if qty <= 0:
+            return {"pair": pair, "decision": "HOLD", "reason": "Broker position has no available quantity to close."}
+        control = await db.alpaca_paper_position_controls.find_one({"_id": pair}) or {}
+        stop = _dec(control["stop_loss"], "stored stop") if control.get("stop_loss") else None
+        target = _dec(control["take_profit"], "stored target") if control.get("take_profit") else None
+        exit_reason = (
+            "stop_loss" if stop is not None and mark <= stop else
+            "take_profit" if target is not None and mark >= target else
+            "momentum_reversal" if signal.action != TradeAction.BUY else None
+        )
+        if not exit_reason:
+            return {"pair": pair, "decision": "HOLD", "reason": "Alpaca position reconciled; 15m/1h momentum remains constructive."}
+        candle_key = _cycle_key(pair, candles_15m)
+        client_id = _client_order_id(f"vp-exit:{pair}:{exit_reason}:{candle_key}")
+        order = await client.submit_market_order(
+            pair=pair, side="sell", quantity=qty, client_order_id=client_id,
+        )
+        await _record_order(db, pair, "SELL", order, reason=exit_reason, signal=signal)
+        await sync_alpaca_paper_portfolio(db, client)
+        return {"pair": pair, "decision": "SELL_SUBMITTED", "reason": exit_reason, "broker_order_id": order.get("id"), "broker_status": order.get("status"), "quantity": str(qty)}
+
+    if signal.action != TradeAction.BUY:
+        return {"pair": pair, "decision": "HOLD", "reason": signal.rationale, "timeframe": "15m+1h"}
+    floor = _dec(os.getenv("PAPER_AUTOTRADING_MIN_CONFIDENCE", "0.60"), "minimum confidence")
+    confidence = _dec(signal.confidence, "signal confidence")
+    if floor < D("0.5") or floor > 1 or confidence < floor:
+        return {"pair": pair, "decision": "HOLD", "reason": "Momentum confidence threshold not met."}
+    if signal.stop_distance is None or signal.target_distance is None:
+        return {"pair": pair, "decision": "HOLD", "reason": "ATR stop/target unavailable."}
+
+    equity = _dec(account.get("equity") or account.get("portfolio_value"), "Alpaca equity")
+    cash = _dec(account.get("cash"), "Alpaca cash")
+    last_equity = _dec(account.get("last_equity") or equity, "Alpaca previous equity")
+    if equity <= 0 or cash <= 0:
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Alpaca paper account has no positive equity or cash."}
+    policy = _risk_policy()
+    max_positions = min(3, max(1, int(os.getenv("PAPER_AUTOTRADING_MAX_OPEN_POSITIONS", "3"))))
+    if len([p for p in positions if isinstance(p, dict) and _dec(p.get("qty", "0"), "position qty") > 0]) >= max_positions:
+        return {"pair": pair, "decision": "BLOCKED", "reason": f"Alpaca open-position limit reached ({max_positions})."}
+    daily_loss = max(D("0"), (last_equity - equity) / last_equity * 100) if last_equity > 0 else D("0")
+    peak_doc = await db.alpaca_paper_risk_state.find_one({"_id": "peak_equity"}) or {}
+    peak = max(equity, _dec(peak_doc.get("value", equity), "Alpaca peak equity"))
+    await db.alpaca_paper_risk_state.update_one(
+        {"_id": "peak_equity"},
+        {"$set": {"value": str(peak), "updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    drawdown = max(D("0"), (peak - equity) / peak * 100) if peak > 0 else D("0")
+    portfolio_gate = DeterministicRiskEngine(policy).evaluate_portfolio_state(
+        daily_loss_pct=daily_loss, drawdown_pct=drawdown,
+        open_positions=len(positions), leverage=D("1"),
+    )
+    if not portfolio_gate.get("approved"):
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Alpaca portfolio risk gate rejected entry."}
+
+    stop_distance = _dec(signal.stop_distance, "ATR stop distance")
+    target_distance = _dec(signal.target_distance, "ATR target distance")
+    entry = ask
+    stop, target = entry - stop_distance, entry + target_distance
+    if stop <= 0 or target <= entry:
+        return {"pair": pair, "decision": "HOLD", "reason": "Invalid ATR stop/target geometry."}
+    exposure = sum(
+        (_dec(p.get("market_value", "0"), "position market value") for p in positions if isinstance(p, dict)),
+        D("0"),
+    )
+    exposure_cap = equity * min(D("60"), _dec(os.getenv("PAPER_AUTOTRADING_MAX_GROSS_EXPOSURE_PCT", "60"), "exposure limit")) / 100
+    position_cap = equity * min(D("20"), _dec(os.getenv("PAPER_AUTOTRADING_MAX_POSITION_PCT", "20"), "position limit")) / 100
+    headroom = exposure_cap - exposure
+    budget = min(cash * D("0.995"), position_cap, headroom)
+    risk_budget = equity * policy.max_trade_risk_pct / 100
+    risk_qty = risk_budget / stop_distance
+    budget_qty = budget / entry
+    quantity = min(risk_qty, budget_qty).quantize(QTY_STEP, rounding=ROUND_DOWN)
+    if budget < 5 or quantity <= 0 or quantity * entry < 2:
+        return {"pair": pair, "decision": "HOLD", "reason": "Alpaca cash, exposure headroom or risk-sized notional is below minimum."}
+    proposal = OrderProposal(
+        pair=pair, side="BUY", quantity=quantity, entry_price=entry,
+        equity=equity, stop_loss_price=stop, daily_loss_pct=daily_loss,
+        drawdown_pct=drawdown, open_positions=len(positions), leverage=D("1"),
+    )
+    risk = DeterministicRiskEngine(policy).evaluate(proposal)
+    if not risk.get("approved"):
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Alpaca order risk gate rejected entry: " + "; ".join(risk.get("reasons", []))}
+
+    candle_key = _cycle_key(pair, candles_15m)
+    client_id = _client_order_id(f"vp-entry:{pair}:{candle_key}")
+    order = await client.submit_market_order(
+        pair=pair, side="buy", quantity=quantity, client_order_id=client_id,
+    )
+    await _record_order(db, pair, "BUY", order, reason="15m_1h_momentum_entry", signal=signal)
+    if str(order.get("status", "")).lower() in {"filled", "partially_filled"}:
+        await db.alpaca_paper_position_controls.update_one(
+            {"_id": pair},
+            {"$set": {
+                "pair": pair, "stop_loss": str(stop), "take_profit": str(target),
+                "entry_client_order_id": client_id, "entry_order_id": order.get("id"),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "timeframe": "15m+1h",
+            }},
+            upsert=True,
+        )
+    await sync_alpaca_paper_portfolio(db, client)
+    return {
+        "pair": pair, "decision": "BUY_SUBMITTED",
+        "broker_order_id": order.get("id"), "broker_status": order.get("status"),
+        "client_order_id": client_id, "quantity": str(quantity),
+        "timeframe": "15m+1h", "confidence": str(confidence),
+        "stop_loss": str(stop), "take_profit": str(target),
+    }
