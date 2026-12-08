@@ -305,8 +305,8 @@ def _require_portfolio_access(token: str | None) -> None:
 
 @router.get("/portfolio")
 async def alpaca_paper_portfolio(x_paper_token: str | None = Header(default=None, alias="X-Paper-Token")):
-    _require_portfolio_access(x_paper_token)
     """Return the latest isolated Alpaca paper portfolio snapshot, if synchronized."""
+    _require_portfolio_access(x_paper_token)
     from database import get_database
 
     db = await get_database()
@@ -324,8 +324,8 @@ async def alpaca_paper_portfolio(x_paper_token: str | None = Header(default=None
 
 @router.post("/portfolio/sync")
 async def sync_alpaca_paper_portfolio(x_paper_token: str | None = Header(default=None, alias="X-Paper-Token")):
-    _require_portfolio_access(x_paper_token)
     """Read account, positions and recent orders; persist only isolated snapshots."""
+    _require_portfolio_access(x_paper_token)
     from database import get_database
     from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio as sync_snapshot
 
