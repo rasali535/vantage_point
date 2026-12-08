@@ -122,7 +122,7 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             "triggered_by": prior_ledger.get("triggered_by"),
             "pair": order.get("symbol"),
             "symbol": order.get("symbol"),
-            "side": order.get("side"),
+            "side": str(order.get("side") or "").upper(),
             "quantity": order.get("qty"),
             "filled_quantity": order.get("filled_qty"),
             "fill_price": order.get("filled_avg_price"),
