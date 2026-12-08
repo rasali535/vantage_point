@@ -1,0 +1,51 @@
+import unittest
+from unittest.mock import AsyncMock, MagicMock
+
+from markets.providers.routed_paper import RoutedPaperMarketData
+from markets.providers.alpaca_market_data import AlpacaMarketDataError
+
+
+class RoutedPaperMarketDataTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.exness = MagicMock()
+        self.exness.supports_pair.return_value = True
+        self.exness.get_ticker = AsyncMock(return_value={"source": "exness", "last": 2000})
+        self.exness.get_ohlc = AsyncMock(return_value=[{"close": 2000}])
+        self.alpaca = MagicMock()
+        self.alpaca.supports_pair.side_effect = lambda pair: pair in {"BTC/USD", "AAPL/USD"}
+        self.alpaca.get_ticker = AsyncMock(return_value={"source": "alpaca_read_only", "last": 100})
+        self.alpaca.get_ohlc = AsyncMock(return_value=[{"close": 100}])
+        self.router = RoutedPaperMarketData(exness=self.exness, alpaca=self.alpaca)
+
+    async def test_gold_routes_only_to_exness(self):
+        result = await self.router.get_ticker("XAU/USD")
+        self.assertEqual(result["source"], "exness")
+        self.exness.get_ticker.assert_awaited_once_with("XAU/USD")
+        self.alpaca.get_ticker.assert_not_awaited()
+
+    async def test_crypto_routes_only_to_alpaca(self):
+        result = await self.router.get_ticker("BTC/USD")
+        self.assertEqual(result["source"], "alpaca_read_only")
+        self.alpaca.get_ticker.assert_awaited_once_with("BTC/USD")
+        self.exness.get_ticker.assert_not_awaited()
+
+    async def test_equity_routes_only_to_alpaca(self):
+        await self.router.get_ohlc("AAPL/USD", interval=60)
+        self.alpaca.get_ohlc.assert_awaited_once_with("AAPL/USD", interval=60)
+        self.exness.get_ohlc.assert_not_awaited()
+
+    async def test_unsupported_pair_fails_without_fallback(self):
+        with self.assertRaises(AlpacaMarketDataError):
+            await self.router.get_ticker("EUR/USD")
+        self.exness.get_ticker.assert_not_awaited()
+        self.alpaca.get_ticker.assert_not_awaited()
+
+    async def test_alpaca_failure_does_not_fall_back_to_exness(self):
+        self.alpaca.get_ticker.side_effect = AlpacaMarketDataError("feed unavailable")
+        with self.assertRaises(AlpacaMarketDataError):
+            await self.router.get_ticker("BTC/USD")
+        self.exness.get_ticker.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()
