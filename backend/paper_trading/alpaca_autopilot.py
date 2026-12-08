@@ -131,6 +131,67 @@ def _pending_buy_count(snapshot: dict) -> int:
     )
 
 
+
+async def manage_alpaca_protective_exits(db) -> dict:
+    """Check broker-held crypto positions frequently and submit soft-stop exits."""
+    try:
+        client = AlpacaPaperExecutionClient()
+    except AlpacaExecutionDisabled:
+        return {"status": "disabled", "checked": 0, "submitted": 0}
+    positions = await client.get_positions()
+    if not positions:
+        return {"status": "ok", "checked": 0, "submitted": 0}
+    orders = await client.get_orders()
+    from paper_trading.autopilot import _market
+    checked = 0
+    submitted = 0
+    now = datetime.now(timezone.utc)
+    # A 30-second idempotency bucket prevents repeated monitor ticks from
+    # submitting duplicate exits while allowing a retry after a terminal IOC.
+    bucket = int(now.timestamp() // 30)
+    snapshot = {"orders": orders}
+    for position in positions:
+        if not isinstance(position, dict):
+            continue
+        pair = str(position.get("symbol") or "").upper()
+        if pair not in ALLOWED_PAIRS or _open_order_for_pair(snapshot, pair):
+            continue
+        control = await db.alpaca_paper_position_controls.find_one({"_id": pair}) or {}
+        if not control.get("stop_loss") and not control.get("take_profit"):
+            continue
+        checked += 1
+        try:
+            ticker = await _market.get_ticker(pair)
+            mark = _dec(ticker.get("last") or ticker.get("bid") or ticker.get("ask"), "protective mark")
+            stop = _dec(control["stop_loss"], "stored stop") if control.get("stop_loss") else None
+            target = _dec(control["take_profit"], "stored target") if control.get("take_profit") else None
+            reason = (
+                "stop_loss" if stop is not None and mark <= stop else
+                "take_profit" if target is not None and mark >= target else None
+            )
+            if not reason:
+                continue
+            quantity = _dec(position.get("qty_available") or position.get("qty"), "available position quantity")
+            if quantity <= 0:
+                continue
+            client_id = _client_order_id(
+                f"vp-protect:{pair}:{reason}:{control.get('entry_order_id') or control.get('entry_client_order_id')}:{bucket}"
+            )
+            order = await client.submit_market_order(
+                pair=pair, side="sell", quantity=quantity, client_order_id=client_id,
+            )
+            await _record_order(db, pair, "SELL", order, reason=reason,
+                                avg_entry_price=position.get("avg_entry_price"))
+            await sync_alpaca_paper_portfolio(db, client)
+            submitted += 1
+        except Exception as exc:
+            logger.warning(
+                "alpaca_protective_exit_failed pair=%s error_type=%s",
+                pair, type(exc).__name__,
+            )
+    return {"status": "ok", "checked": checked, "submitted": submitted}
+
+
 async def execute_alpaca_momentum_signal(
     db, pair: str, ticker: dict, candles_15m: list, candles_1h: list,
 ) -> dict:
