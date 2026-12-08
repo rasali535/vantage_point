@@ -51,7 +51,7 @@ def _cycle_key(pair: str, candles_15m: list) -> str:
     return _client_order_id(raw)
 
 
-async def _record_order(db, pair: str, side: str, order: dict, *, reason: str, signal=None):
+async def _record_order(db, pair: str, side: str, order: dict, *, reason: str, signal=None, avg_entry_price=None):
     order_id = str(order.get("id") or "")
     if not order_id:
         raise AlpacaExecutionError("Alpaca order response did not contain an order id.")
@@ -80,6 +80,31 @@ async def _record_order(db, pair: str, side: str, order: dict, *, reason: str, s
         }},
         upsert=True,
     )
+    await db.alpaca_paper_ledger.update_one(
+        {"_id": order_id},
+        {"$set": {
+            "provider": "alpaca",
+            "environment": "paper",
+            "broker_order_id": order_id,
+            "pair": pair,
+            "symbol": order.get("symbol") or pair,
+            "side": side.upper(),
+            "quantity": order.get("qty"),
+            "filled_quantity": order.get("filled_qty"),
+            "fill_price": order.get("filled_avg_price"),
+            "status": order.get("status"),
+            "timestamp": order.get("filled_at") or order.get("submitted_at") or datetime.now(timezone.utc).isoformat(),
+            "execution_mode": "paper",
+            "exchange_confirmed": True,
+            "exchange_order_submitted": True,
+            "realized_pnl_usd": (
+                str((_dec(order.get("filled_avg_price"), "fill price") - _dec(avg_entry_price, "average entry")) * _dec(order.get("filled_qty"), "filled quantity"))
+                if side.upper() == "SELL" and avg_entry_price and order.get("filled_avg_price") and order.get("filled_qty")
+                else None
+            ),
+        }},
+        upsert=True,
+    )
     return doc
 
 
@@ -100,7 +125,10 @@ async def execute_alpaca_momentum_signal(
     if pair not in ALLOWED_PAIRS:
         return {"pair": pair, "decision": "UNSUPPORTED", "reason": "Pair is not in the Alpaca execution allowlist."}
 
-    client = AlpacaPaperExecutionClient()
+    try:
+        client = AlpacaPaperExecutionClient()
+    except AlpacaExecutionDisabled as exc:
+        return {"pair": pair, "decision": "DISABLED", "reason": str(exc)}
     account = await client._get_account()
     positions = await client.get_positions()
     orders = await client.get_orders()
@@ -142,7 +170,7 @@ async def execute_alpaca_momentum_signal(
         order = await client.submit_market_order(
             pair=pair, side="sell", quantity=qty, client_order_id=client_id,
         )
-        await _record_order(db, pair, "SELL", order, reason=exit_reason, signal=signal)
+        await _record_order(db, pair, "SELL", order, reason=exit_reason, signal=signal, avg_entry_price=broker_position.get("avg_entry_price"))
         await sync_alpaca_paper_portfolio(db, client)
         return {"pair": pair, "decision": "SELL_SUBMITTED", "reason": exit_reason, "broker_order_id": order.get("id"), "broker_status": order.get("status"), "quantity": str(qty)}
 
