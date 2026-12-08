@@ -146,7 +146,7 @@ def _configuration_status() -> dict:
     data_url = os.getenv("ALPACA_DATA_URL", MARKET_DATA_URL).strip().rstrip("/")
     return {
         "provider": "alpaca",
-        "configured": all(present.values()),
+        "configured": all(present[name] for name in names if name != "ALPACA_EXECUTION_ENABLED"),
         "variables_present": present,
         "paper_only": paper_flag,
         "live_execution_disabled": live_flag,
