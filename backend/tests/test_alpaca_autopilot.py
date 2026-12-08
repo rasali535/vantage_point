@@ -32,6 +32,19 @@ class AlpacaMomentumRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(_open_order_for_pair(snapshot, "BTC/USD"))
         self.assertFalse(_open_order_for_pair(snapshot, "ETH/USD"))
 
+    async def test_execution_flag_off_returns_disabled_without_touching_database(self):
+        import os
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "false",
+        }, clear=False):
+            result = await execute_alpaca_momentum_signal(
+                object(), "BTC/USD", {}, [], []
+            )
+        self.assertEqual(result["decision"], "DISABLED")
+        self.assertIn("disabled", result["reason"].lower())
+
     async def test_non_allowlisted_symbol_never_constructs_execution_client(self):
         with patch("paper_trading.alpaca_autopilot.AlpacaPaperExecutionClient") as client:
             result = await execute_alpaca_momentum_signal(
