@@ -18,6 +18,18 @@ PAPER_URL = "https://paper-api.alpaca.markets"
 ALLOWED_PAIRS = frozenset({"BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"})
 
 
+def normalize_alpaca_symbol(symbol: str) -> str:
+    """Normalize broker symbols (BTCUSD) and strategy pairs (BTC/USD)."""
+    raw = str(symbol or "").strip().upper().replace("-", "/")
+    if raw in ALLOWED_PAIRS:
+        return raw
+    compact = raw.replace("/", "")
+    for pair in ALLOWED_PAIRS:
+        if compact == pair.replace("/", ""):
+            return pair
+    return raw
+
+
 class AlpacaExecutionError(RuntimeError):
     pass
 
