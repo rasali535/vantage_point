@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from paper_trading.alpaca_execution import (
     ALLOWED_PAIRS, AlpacaExecutionDisabled, AlpacaExecutionError,
-    AlpacaPaperExecutionClient, _client_order_id,
+    AlpacaPaperExecutionClient, _client_order_id, normalize_alpaca_symbol,
 )
 
 
@@ -44,6 +44,13 @@ class AlpacaExecutionSafetyTests(unittest.TestCase):
 
     def test_only_initial_crypto_allowlist_is_supported(self):
         self.assertEqual(ALLOWED_PAIRS, {"BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"})
+
+    def test_alpaca_broker_symbols_normalize_to_strategy_pairs(self):
+        self.assertEqual(normalize_alpaca_symbol("BTCUSD"), "BTC/USD")
+        self.assertEqual(normalize_alpaca_symbol("XRPUSD"), "XRP/USD")
+        self.assertEqual(normalize_alpaca_symbol("BTC/USD"), "BTC/USD")
+        self.assertEqual(normalize_alpaca_symbol("ETH-USD"), "ETH/USD")
+        self.assertEqual(normalize_alpaca_symbol("DOGEUSD"), "DOGEUSD")
 
     def test_client_order_id_is_stable_and_bounded(self):
         raw = "autopilot:entry:BTC/USD:" + "x" * 80

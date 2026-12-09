@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from paper_trading.alpaca_execution import normalize_alpaca_symbol
+
 
 ACCOUNT_FIELDS = (
     "status", "currency", "cash", "portfolio_value", "equity",
@@ -120,7 +122,7 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             "id": str(order["id"]),
             "idempotency_key": order.get("client_order_id"),
             "triggered_by": prior_ledger.get("triggered_by"),
-            "pair": order.get("symbol"),
+            "pair": normalize_alpaca_symbol(order.get("symbol")),
             "symbol": order.get("symbol"),
             "side": str(order.get("side") or "").upper(),
             "quantity": order.get("qty"),

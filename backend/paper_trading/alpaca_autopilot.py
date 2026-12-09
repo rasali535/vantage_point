@@ -14,7 +14,7 @@ from decimal import Decimal, ROUND_DOWN
 from agents.contracts import TradeAction
 from paper_trading.alpaca_execution import (
     ALLOWED_PAIRS, AlpacaExecutionDisabled, AlpacaExecutionError,
-    AlpacaPaperExecutionClient, _client_order_id,
+    AlpacaPaperExecutionClient, _client_order_id, normalize_alpaca_symbol,
 )
 from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio
 from paper_trading.momentum_strategy import evaluate_momentum
@@ -117,7 +117,7 @@ def _open_order_for_pair(snapshot: dict, pair: str) -> bool:
     active = {"new", "accepted", "pending_new", "partially_filled",
               "pending_cancel", "pending_replace"}
     return any(
-        item.get("symbol") == pair and item.get("status") in active
+        normalize_alpaca_symbol(item.get("symbol")) == normalize_alpaca_symbol(pair) and item.get("status") in active
         for item in snapshot.get("orders", [])
     )
 
@@ -133,7 +133,7 @@ def _pending_buy_count(snapshot: dict) -> int:
 
 
 async def manage_alpaca_protective_exits(db) -> dict:
-    """Check broker-held crypto positions frequently and submit soft-stop exits."""
+    """Manage broker-held positions: hard exits, profit-lock trailing stops and one partial take-profit."""
     try:
         client = AlpacaPaperExecutionClient()
     except AlpacaExecutionDisabled:
@@ -146,14 +146,12 @@ async def manage_alpaca_protective_exits(db) -> dict:
     checked = 0
     submitted = 0
     now = datetime.now(timezone.utc)
-    # A 30-second idempotency bucket prevents repeated monitor ticks from
-    # submitting duplicate exits while allowing a retry after a terminal IOC.
     bucket = int(now.timestamp() // 30)
     snapshot = {"orders": orders}
     for position in positions:
         if not isinstance(position, dict):
             continue
-        pair = str(position.get("symbol") or "").upper()
+        pair = normalize_alpaca_symbol(position.get("symbol"))
         if pair not in ALLOWED_PAIRS or _open_order_for_pair(snapshot, pair):
             continue
         control = await db.alpaca_paper_position_controls.find_one({"_id": pair}) or {}
@@ -163,27 +161,81 @@ async def manage_alpaca_protective_exits(db) -> dict:
         try:
             ticker = await _market.get_ticker(pair)
             mark = _dec(ticker.get("last") or ticker.get("bid") or ticker.get("ask"), "protective mark")
+            entry = _dec(position.get("avg_entry_price"), "average entry price")
+            quantity = _dec(position.get("qty_available") or position.get("qty"), "available position quantity")
+            if quantity <= 0 or entry <= 0:
+                continue
             stop = _dec(control["stop_loss"], "stored stop") if control.get("stop_loss") else None
             target = _dec(control["take_profit"], "stored target") if control.get("take_profit") else None
+            risk_distance = entry - stop if stop is not None and entry > stop else None
+
+            # Persist a high-water mark and ratchet a trailing stop only upward.
+            high_water = max(
+                mark,
+                _dec(control.get("high_water_mark", entry), "high-water mark"),
+            )
+            control_updates = {
+                "high_water_mark": str(high_water),
+                "last_mark": str(mark),
+                "last_checked_at": now.isoformat(),
+            }
+            trailing = _dec(control["trailing_stop"], "trailing stop") if control.get("trailing_stop") else None
+            if risk_distance is not None and risk_distance > 0 and mark >= entry + risk_distance:
+                candidate = max(entry, high_water - risk_distance)
+                if trailing is None or candidate > trailing:
+                    trailing = candidate
+                    control_updates["trailing_stop"] = str(trailing)
+                    control_updates["profit_lock_armed_at"] = now.isoformat()
+            await db.alpaca_paper_position_controls.update_one(
+                {"_id": pair}, {"$set": control_updates}, upsert=True,
+            )
+
+            effective_stop = max(v for v in (stop, trailing) if v is not None) if stop is not None or trailing is not None else None
             reason = (
-                "stop_loss" if stop is not None and mark <= stop else
+                "trailing_stop" if trailing is not None and mark <= trailing else
+                "stop_loss" if effective_stop is not None and mark <= effective_stop else
                 "take_profit" if target is not None and mark >= target else None
             )
-            if not reason:
+            if reason:
+                client_id = _client_order_id(
+                    f"vp-protect:{pair}:{reason}:{control.get('entry_order_id') or control.get('entry_client_order_id')}:{bucket}"
+                )
+                order = await client.submit_market_order(
+                    pair=pair, side="sell", quantity=quantity, client_order_id=client_id,
+                )
+                await _record_order(db, pair, "SELL", order, reason=reason, avg_entry_price=entry)
+                await sync_alpaca_paper_portfolio(db, client)
+                submitted += 1
                 continue
-            quantity = _dec(position.get("qty_available") or position.get("qty"), "available position quantity")
-            if quantity <= 0:
-                continue
-            client_id = _client_order_id(
-                f"vp-protect:{pair}:{reason}:{control.get('entry_order_id') or control.get('entry_client_order_id')}:{bucket}"
-            )
-            order = await client.submit_market_order(
-                pair=pair, side="sell", quantity=quantity, client_order_id=client_id,
-            )
-            await _record_order(db, pair, "SELL", order, reason=reason,
-                                avg_entry_price=position.get("avg_entry_price"))
-            await sync_alpaca_paper_portfolio(db, client)
-            submitted += 1
+
+            # Take 50% off once at +1.5R, leaving the remainder for the 2R target
+            # or the ratcheting stop. Stable client ID makes retries idempotent.
+            partial_done = bool(control.get("partial_take_profit_order_id"))
+            if (
+                risk_distance is not None and risk_distance > 0
+                and mark >= entry + (risk_distance * D("1.5"))
+                and not partial_done
+            ):
+                partial_qty = (quantity * D("0.5")).quantize(QTY_STEP, rounding=ROUND_DOWN)
+                if partial_qty > 0 and partial_qty < quantity:
+                    entry_key = control.get("entry_order_id") or control.get("entry_client_order_id") or pair
+                    client_id = _client_order_id(f"vp-partial-profit:{pair}:{entry_key}")
+                    order = await client.submit_market_order(
+                        pair=pair, side="sell", quantity=partial_qty, client_order_id=client_id,
+                    )
+                    await _record_order(db, pair, "SELL", order, reason="partial_take_profit_1_5R", avg_entry_price=entry)
+                    await db.alpaca_paper_position_controls.update_one(
+                        {"_id": pair},
+                        {"$set": {
+                            "partial_take_profit_order_id": order.get("id"),
+                            "partial_take_profit_client_order_id": client_id,
+                            "partial_take_profit_status": order.get("status"),
+                            "partial_take_profit_submitted_at": now.isoformat(),
+                        }},
+                        upsert=True,
+                    )
+                    await sync_alpaca_paper_portfolio(db, client)
+                    submitted += 1
         except Exception as exc:
             logger.warning(
                 "alpaca_protective_exit_failed pair=%s error_type=%s",
@@ -213,7 +265,7 @@ async def execute_alpaca_momentum_signal(
     # Persist the broker's actual state before making any strategy decision.
     snapshot = await sync_alpaca_paper_portfolio(db, client)
     broker_position = next(
-        (p for p in positions if isinstance(p, dict) and p.get("symbol") == pair),
+        (p for p in positions if isinstance(p, dict) and normalize_alpaca_symbol(p.get("symbol")) == pair),
         None,
     )
     if _open_order_for_pair(snapshot, pair):
