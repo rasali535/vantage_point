@@ -1,8 +1,11 @@
 import unittest
 from unittest.mock import patch
 
+from decimal import Decimal
+
 from paper_trading.alpaca_autopilot import (
-    _cycle_key, _open_order_for_pair, execute_alpaca_momentum_signal,
+    _cycle_key, _open_order_for_pair, _position_cap_breach,
+    _position_market_value, _protection_levels, execute_alpaca_momentum_signal,
 )
 from paper_trading.alpaca_execution import ALLOWED_PAIRS
 
@@ -31,6 +34,56 @@ class AlpacaMomentumRoutingTests(unittest.IsolatedAsyncioTestCase):
         ]}
         self.assertTrue(_open_order_for_pair(snapshot, "BTC/USD"))
         self.assertFalse(_open_order_for_pair(snapshot, "ETH/USD"))
+
+    def test_protection_levels_rebase_to_broker_weighted_entry_and_keep_two_r_target(self):
+        levels = _protection_levels(
+            Decimal("0.806926"),
+            {"stop_loss": "0.792749"},
+        )
+        self.assertIsNotNone(levels)
+        stop, target, risk = levels
+        self.assertEqual(stop, Decimal("0.792749"))
+        self.assertEqual(target, Decimal("0.835280"))
+        self.assertEqual(target - Decimal("0.806926"), risk * Decimal("2"))
+
+    def test_protection_levels_use_persisted_atr_distance_after_rebase(self):
+        levels = _protection_levels(
+            Decimal("100"),
+            {"stop_distance": "2", "stop_loss": "97"},
+        )
+        self.assertEqual(levels, (Decimal("98"), Decimal("104"), Decimal("2")))
+
+    def test_position_market_value_uses_broker_value_or_quantity_times_mark(self):
+        self.assertEqual(_position_market_value({"market_value": "-400"}), Decimal("400"))
+        self.assertEqual(
+            _position_market_value({"qty": "2", "current_price": "10"}),
+            Decimal("20"),
+        )
+        self.assertIsNone(_position_market_value({"qty": "2"}))
+
+    def test_hard_position_cap_blocks_existing_oversized_position(self):
+        breach = _position_cap_breach(
+            [{"symbol": "XRPUSD", "market_value": "40000"}],
+            Decimal("100000"), Decimal("20"),
+        )
+        self.assertEqual(breach["pair"], "XRP/USD")
+        self.assertEqual(breach["value"], Decimal("40000"))
+        self.assertEqual(breach["cap_value"], Decimal("20000"))
+        self.assertFalse(breach["unknown"])
+
+    def test_hard_position_cap_allows_positions_at_or_below_limit(self):
+        breach = _position_cap_breach(
+            [{"symbol": "BTCUSD", "market_value": "20000"}],
+            Decimal("100000"), Decimal("20"),
+        )
+        self.assertIsNone(breach)
+
+    def test_hard_position_cap_fails_closed_when_value_is_unknown(self):
+        breach = _position_cap_breach(
+            [{"symbol": "XRPUSD", "qty": "1"}],
+            Decimal("100000"), Decimal("20"),
+        )
+        self.assertTrue(breach["unknown"])
 
     async def test_execution_flag_off_returns_disabled_without_touching_database(self):
         import os

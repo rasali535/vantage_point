@@ -131,6 +131,47 @@ def _pending_buy_count(snapshot: dict) -> int:
     )
 
 
+def _protection_levels(entry: Decimal, control: dict) -> tuple[Decimal, Decimal, Decimal] | None:
+    """Rebase the strategy's 1.5R/2R protection to Alpaca's weighted average fill."""
+    raw_distance = control.get("stop_distance")
+    if raw_distance is not None:
+        risk_distance = _dec(raw_distance, "stored stop distance")
+    elif control.get("stop_loss") is not None:
+        # Legacy controls stored an absolute stop. Preserve its risk distance,
+        # but anchor it to the broker's consolidated average entry.
+        risk_distance = entry - _dec(control["stop_loss"], "legacy stored stop")
+    else:
+        return None
+    if risk_distance <= 0 or risk_distance >= entry:
+        return None
+    return entry - risk_distance, entry + (risk_distance * D("2")), risk_distance
+
+
+def _position_market_value(position: dict) -> Decimal | None:
+    raw_value = position.get("market_value")
+    if raw_value is not None:
+        return abs(_dec(raw_value, "position market value"))
+    quantity, mark = position.get("qty"), position.get("current_price")
+    if quantity is None or mark is None:
+        return None
+    return abs(_dec(quantity, "position quantity") * _dec(mark, "position mark"))
+
+
+def _position_cap_breach(positions: list, equity: Decimal, cap_pct: Decimal) -> dict | None:
+    cap_value = equity * cap_pct / D("100")
+    for position in positions:
+        if not isinstance(position, dict):
+            return {"pair": "UNKNOWN", "value": None, "cap_value": cap_value, "unknown": True}
+        value = _position_market_value(position)
+        if value is None:
+            return {"pair": normalize_alpaca_symbol(position.get("symbol")), "value": None, "cap_value": cap_value, "unknown": True}
+        if value > cap_value + D("0.01"):
+            return {
+                "pair": normalize_alpaca_symbol(position.get("symbol")),
+                "value": value, "cap_value": cap_value, "unknown": False,
+            }
+    return None
+
 
 async def manage_alpaca_protective_exits(db) -> dict:
     """Manage broker-held positions: hard exits, profit-lock trailing stops and one partial take-profit."""
@@ -155,7 +196,7 @@ async def manage_alpaca_protective_exits(db) -> dict:
         if pair not in ALLOWED_PAIRS or _open_order_for_pair(snapshot, pair):
             continue
         control = await db.alpaca_paper_position_controls.find_one({"_id": pair}) or {}
-        if not control.get("stop_loss") and not control.get("take_profit"):
+        if not control.get("stop_loss") and not control.get("stop_distance"):
             continue
         checked += 1
         try:
@@ -165,9 +206,22 @@ async def manage_alpaca_protective_exits(db) -> dict:
             quantity = _dec(position.get("qty_available") or position.get("qty"), "available position quantity")
             if quantity <= 0 or entry <= 0:
                 continue
-            stop = _dec(control["stop_loss"], "stored stop") if control.get("stop_loss") else None
-            target = _dec(control["take_profit"], "stored target") if control.get("take_profit") else None
-            risk_distance = entry - stop if stop is not None and entry > stop else None
+            levels = _protection_levels(entry, control)
+            if levels is None:
+                logger.error("alpaca_protection_invalid pair=%s; refusing unprotected management", pair)
+                continue
+            stop, target, risk_distance = levels
+            await db.alpaca_paper_position_controls.update_one(
+                {"_id": pair},
+                {"$set": {
+                    "stop_loss": str(stop), "take_profit": str(target),
+                    "stop_distance": str(risk_distance),
+                    "target_distance": str(risk_distance * D("2")),
+                    "reference_entry_price": str(entry),
+                    "protection_rebased_at": now.isoformat(),
+                }},
+                upsert=True,
+            )
 
             # Persist a high-water mark and ratchet a trailing stop only upward.
             high_water = max(
@@ -283,8 +337,12 @@ async def execute_alpaca_momentum_signal(
         if qty <= 0:
             return {"pair": pair, "decision": "HOLD", "reason": "Broker position has no available quantity to close."}
         control = await db.alpaca_paper_position_controls.find_one({"_id": pair}) or {}
-        stop = _dec(control["stop_loss"], "stored stop") if control.get("stop_loss") else None
-        target = _dec(control["take_profit"], "stored target") if control.get("take_profit") else None
+        levels = _protection_levels(
+            _dec(broker_position.get("avg_entry_price"), "average entry price"), control,
+        )
+        if levels is None:
+            return {"pair": pair, "decision": "BLOCKED", "reason": "Existing Alpaca position has no valid protective stop; manual review required."}
+        stop, target, _risk_distance = levels
         exit_reason = (
             "stop_loss" if stop is not None and mark <= stop else
             "take_profit" if target is not None and mark >= target else
@@ -324,6 +382,27 @@ async def execute_alpaca_momentum_signal(
     last_equity = _dec(account.get("last_equity") or equity, "Alpaca previous equity")
     if equity <= 0 or cash <= 0:
         return {"pair": pair, "decision": "BLOCKED", "reason": "Alpaca paper account has no positive equity or cash."}
+    configured_position_cap_pct = _dec(
+        os.getenv("PAPER_AUTOTRADING_MAX_POSITION_PCT", "20"),
+        "position limit",
+    )
+    if configured_position_cap_pct <= 0:
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Configured per-position limit must be positive."}
+    position_cap_pct = min(D("20"), configured_position_cap_pct)
+    position_cap_value = equity * position_cap_pct / 100
+    # Fail closed when any broker position is already above the per-position
+    # allocation limit. Existing positions are never force-sold by this gate;
+    # normal protective exits continue to manage them.
+    breach = _position_cap_breach(positions, equity, position_cap_pct)
+    if breach is not None:
+        if breach["unknown"]:
+            return {"pair": pair, "decision": "BLOCKED", "reason": "Cannot verify existing position exposure; new entries are paused."}
+        return {
+            "pair": pair, "decision": "BLOCKED",
+            "reason": f"Existing {breach['pair']} exposure exceeds the hard {position_cap_pct}% per-position cap; new entries paused until within limit.",
+            "position_value": str(breach["value"]), "position_cap_value": str(breach["cap_value"]),
+        }
+
     policy = _risk_policy()
     pending_buys = _pending_buy_count(snapshot)
     effective_open_positions = len([p for p in positions if isinstance(p, dict) and _dec(p.get("qty", "0"), "position qty") > 0]) + pending_buys
@@ -357,7 +436,7 @@ async def execute_alpaca_momentum_signal(
         D("0"),
     )
     exposure_cap = equity * min(D("60"), _dec(os.getenv("PAPER_AUTOTRADING_MAX_GROSS_EXPOSURE_PCT", "60"), "exposure limit")) / 100
-    position_cap = equity * min(D("20"), _dec(os.getenv("PAPER_AUTOTRADING_MAX_POSITION_PCT", "20"), "position limit")) / 100
+    position_cap = position_cap_value
     headroom = exposure_cap - exposure
     budget = min(cash * D("0.995"), position_cap, headroom)
     risk_budget = equity * policy.max_trade_risk_pct / 100
@@ -388,6 +467,8 @@ async def execute_alpaca_momentum_signal(
             {"_id": pair},
             {"$set": {
                 "pair": pair, "stop_loss": str(stop), "take_profit": str(target),
+                "stop_distance": str(stop_distance), "target_distance": str(target_distance),
+                "reference_entry_price": str(entry),
                 "entry_client_order_id": client_id, "entry_order_id": order.get("id"),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "timeframe": "15m+1h",
