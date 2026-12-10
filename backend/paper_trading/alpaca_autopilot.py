@@ -157,6 +157,22 @@ def _position_market_value(position: dict) -> Decimal | None:
     return abs(_dec(quantity, "position quantity") * _dec(mark, "position mark"))
 
 
+def _position_cap_breach(positions: list, equity: Decimal, cap_pct: Decimal) -> dict | None:
+    cap_value = equity * cap_pct / D("100")
+    for position in positions:
+        if not isinstance(position, dict):
+            return {"pair": "UNKNOWN", "value": None, "cap_value": cap_value, "unknown": True}
+        value = _position_market_value(position)
+        if value is None:
+            return {"pair": normalize_alpaca_symbol(position.get("symbol")), "value": None, "cap_value": cap_value, "unknown": True}
+        if value > cap_value + D("0.01"):
+            return {
+                "pair": normalize_alpaca_symbol(position.get("symbol")),
+                "value": value, "cap_value": cap_value, "unknown": False,
+            }
+    return None
+
+
 async def manage_alpaca_protective_exits(db) -> dict:
     """Manage broker-held positions: hard exits, profit-lock trailing stops and one partial take-profit."""
     try:
@@ -324,9 +340,9 @@ async def execute_alpaca_momentum_signal(
         levels = _protection_levels(
             _dec(broker_position.get("avg_entry_price"), "average entry price"), control,
         )
-        stop, target = levels[0], levels[1] if levels is not None else (None, None)
         if levels is None:
             return {"pair": pair, "decision": "BLOCKED", "reason": "Existing Alpaca position has no valid protective stop; manual review required."}
+        stop, target, _risk_distance = levels
         exit_reason = (
             "stop_loss" if stop is not None and mark <= stop else
             "take_profit" if target is not None and mark >= target else
@@ -377,19 +393,15 @@ async def execute_alpaca_momentum_signal(
     # Fail closed when any broker position is already above the per-position
     # allocation limit. Existing positions are never force-sold by this gate;
     # normal protective exits continue to manage them.
-    for held_position in positions:
-        if not isinstance(held_position, dict):
-            return {"pair": pair, "decision": "BLOCKED", "reason": "Alpaca returned an invalid position snapshot."}
-        held_value = _position_market_value(held_position)
-        if held_value is None:
+    breach = _position_cap_breach(positions, equity, position_cap_pct)
+    if breach is not None:
+        if breach["unknown"]:
             return {"pair": pair, "decision": "BLOCKED", "reason": "Cannot verify existing position exposure; new entries are paused."}
-        if held_value > position_cap_value + D("0.01"):
-            held_pair = normalize_alpaca_symbol(held_position.get("symbol"))
-            return {
-                "pair": pair, "decision": "BLOCKED",
-                "reason": f"Existing {held_pair} exposure exceeds the hard {position_cap_pct}% per-position cap; new entries paused until within limit.",
-                "position_value": str(held_value), "position_cap_value": str(position_cap_value),
-            }
+        return {
+            "pair": pair, "decision": "BLOCKED",
+            "reason": f"Existing {breach['pair']} exposure exceeds the hard {position_cap_pct}% per-position cap; new entries paused until within limit.",
+            "position_value": str(breach["value"]), "position_cap_value": str(breach["cap_value"]),
+        }
 
     policy = _risk_policy()
     pending_buys = _pending_buy_count(snapshot)
