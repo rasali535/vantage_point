@@ -1,5 +1,6 @@
 import os
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from markets.providers.routed_paper import RoutedPaperMarketData
@@ -21,11 +22,25 @@ class RoutedPaperMarketDataTests(unittest.IsolatedAsyncioTestCase):
         self.alpaca.get_ticker = AsyncMock(return_value={"source": "alpaca_read_only", "last": 100})
         self.alpaca.get_ohlc = AsyncMock(return_value=[{"close": 100}])
         self.twelve_data = MagicMock()
-        self.twelve_data.get_ticker = AsyncMock(return_value={"source": "twelve_data", "last": 1999})
-        self.twelve_data.get_ohlc = AsyncMock(return_value=[{"close": 1999}])
+        self.twelve_data.get_ticker = AsyncMock(return_value={
+            "source": "twelve_data", "last": 1999,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        })
+        self.twelve_data.get_ohlc = AsyncMock(side_effect=self._fresh_candles)
         self.router = RoutedPaperMarketData(
             exness=self.exness, alpaca=self.alpaca, twelve_data=self.twelve_data
         )
+
+    async def _fresh_candles(self, pair, interval=15):
+        now = datetime.now(timezone.utc)
+        duration = interval * 60
+        return [
+            {
+                "timestamp": int((now - timedelta(seconds=duration * (61 - index))).timestamp()),
+                "open": 1998, "high": 2001, "low": 1997, "close": 1999,
+            }
+            for index in range(60)
+        ]
 
     def test_allowlist_check_does_not_require_alpaca_credentials(self):
         with patch.dict(os.environ, {}, clear=True):
