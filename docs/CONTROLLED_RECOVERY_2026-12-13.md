@@ -10,7 +10,7 @@ Pull request: #107
 ## Root-cause findings
 
 1. **New-entry permission was coupled to the autopilot worker.** Disabling the worker/execution flag could also disable protective management. There was no separate, explicit new-entry permission.
-2. **Broker order history was truncated.** The prior adapter requested only the newest 100 orders. It did not page through the full available order history, so fill-derived quantities could disagree with the broker's actual positions.
+2. **Broker order history was truncated and crypto fees were omitted.** The prior adapter requested only the newest 100 orders. It also compared gross filled quantities with broker net holdings without applying Alpaca's credited-asset crypto fees, which can reduce the crypto quantity credited on buys.
 3. **Position controls were not reconciled against broker positions.** Closed broker positions could leave stale protective-control documents in MongoDB.
 4. **Gross exposure omitted pending BUY notional.** The risk gate counted pending BUY orders for position count, but did not reserve their notional when calculating gross-exposure headroom.
 5. **Protective exit telemetry was insufficient.** Trailing-stop decisions did not log enough trigger context to diagnose rapid exits. The recovery uses the Alpaca quote provider for Alpaca positions and records the trigger inputs; the momentum/trailing-stop strategy itself is not changed.
@@ -23,8 +23,9 @@ Pull request: #107
 - Adds `paper_runtime.autopilot.new_entries_enabled`; only explicit `true` permits new entries. Missing or false means paused.
 - Keeps the worker, Alpaca position reads, and protective-exit manager enabled while entry permission is false.
 - Fetches Alpaca orders in 500-order pages using `before_order_id`; the protective monitor uses the lightweight `status=open` query.
-- Reconciles signed order fill quantities, including partial fills on cancelled orders, against broker positions.
-- Computes independent gross realized P&L using weighted-average fill prices. This is gross of fees and is explicitly marked incomplete if fill prices/timestamps are missing.
+- Fetches paginated Alpaca FILL, CFEE and FEE account activities.
+- Reconciles signed individual fill quantities, including partial fills, against broker positions after applying base-asset crypto fees.
+- Computes gross and fee-adjusted net realized P&L using individual fill prices and timestamps; missing fill/fee activities fail closed.
 - Records every reconciliation in `alpaca_paper_reconciliation`.
 - Marks stale position-control documents as orphaned/manual-review-required; does not delete or fabricate records.
 - Blocks new BUYs when reconciliation is incomplete or discrepancies remain.
