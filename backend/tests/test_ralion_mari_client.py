@@ -98,7 +98,7 @@ class RalionMariClientTests(unittest.IsolatedAsyncioTestCase):
                 type(self).calls += 1
                 request = httpx.Request("POST", "https://example.test/intelligence")
                 if type(self).calls == 1:
-                    return httpx.Response(429, headers={"Retry-After": "0.01"}, request=request)
+                    return httpx.Response(429, headers={"Retry-After": "1"}, request=request)
                 return httpx.Response(200, json={"success": True, "answer": "advisory"}, request=request)
 
         with patch("agents.ralion_mari_client.httpx.AsyncClient", FakeAsyncClient):
@@ -108,7 +108,7 @@ class RalionMariClientTests(unittest.IsolatedAsyncioTestCase):
                     deterministic_proposal={}, performance={},
                 )
             self.assertEqual(raised.exception.status_code, 429)
-            self.assertEqual(raised.exception.retry_after_seconds, 0.01)
+            self.assertEqual(raised.exception.retry_after_seconds, 1.0)
             answer = await client.analyse(
                 pair="ETH/USD", ticker={}, market={}, technical={}, risk={},
                 deterministic_proposal={}, performance={},
