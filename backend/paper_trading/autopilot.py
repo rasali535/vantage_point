@@ -877,8 +877,9 @@ async def run_autopilot_cycle(db=None) -> dict:
                 return {"pair": pair, "status": "available", "attempted": True}
             except Exception as exc:
                 logger.warning(
-                    "ralion_mari_market_advisory_failed pair=%s error_type=%s status_code=%s",
+                    "ralion_mari_market_advisory_failed pair=%s error_type=%s status_code=%s retry_after_seconds=%s",
                     pair, type(exc).__name__, getattr(exc, "status_code", None),
+                    getattr(exc, "retry_after_seconds", None),
                 )
                 record = {
                     "_id": f"{mari_scan_id}:{pair.replace('/', '_')}",
