@@ -82,6 +82,27 @@ class AlpacaMarketDataHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(market._get.await_count, 2)
         self.assertEqual(market._get.await_args_list[1].args[1]["timeframe"], "15Min")
 
+    async def test_quote_requires_fresh_timestamp(self):
+        with patch.dict(os.environ, VALID_ENV, clear=True):
+            market = AlpacaMarketData()
+        market._get = AsyncMock(return_value={
+            "quotes": {"BTC/USD": {
+                "bp": 100, "ap": 101,
+                "t": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            }}
+        })
+        quote = await market.get_ticker("BTC/USD")
+        self.assertEqual(quote["source"], "alpaca_read_only")
+
+    async def test_stale_quote_is_rejected(self):
+        with patch.dict(os.environ, VALID_ENV, clear=True):
+            market = AlpacaMarketData()
+        market._get = AsyncMock(return_value={
+            "quotes": {"BTC/USD": {"bp": 100, "ap": 101, "t": "2020-01-01T00:00:00Z"}}
+        })
+        with self.assertRaisesRegex(AlpacaMarketDataError, "stale or future-dated"):
+            await market.get_ticker("BTC/USD")
+
     async def test_m15_aggregation_discards_incomplete_hours(self):
         with patch.dict(os.environ, VALID_ENV, clear=True):
             market = AlpacaMarketData()
