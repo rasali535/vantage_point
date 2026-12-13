@@ -473,7 +473,7 @@ def build_fill_position_reconciliation(
             for pair, value in realized_by_pair.items()
         },
         "net_realized_pnl_usd": str(net_realized.quantize(Decimal("0.00000001"))),
-        "gross_realized_pnl_complete": pnl_complete,
+        "gross_realized_pnl_complete": pnl_complete and position_quantities_reconciled,
         "net_realized_pnl_complete": net_pnl_complete,
         "fee_data_complete": fee_data_complete,
         "items": rows,
