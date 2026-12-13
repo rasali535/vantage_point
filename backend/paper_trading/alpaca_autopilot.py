@@ -344,6 +344,7 @@ async def execute_alpaca_momentum_signal(
 
     # Persist the broker's actual state before making any strategy decision.
     snapshot = await sync_alpaca_paper_portfolio(db, client)
+    reconciliation = snapshot.get("reconciliation") or {}
     broker_position = next(
         (p for p in positions if isinstance(p, dict) and normalize_alpaca_symbol(p.get("symbol")) == pair),
         None,
@@ -389,6 +390,12 @@ async def execute_alpaca_momentum_signal(
 
     if signal.action != TradeAction.BUY:
         return {"pair": pair, "decision": "HOLD", "reason": signal.rationale, "timeframe": "15m+1h"}
+    if reconciliation.get("reconciled") is not True:
+        return {
+            "pair": pair, "decision": "BLOCKED",
+            "reason": "Alpaca broker/fill reconciliation has discrepancies; new entries remain blocked.",
+            "reconciliation_discrepancies": reconciliation.get("discrepancy_count"),
+        }
 
     # This check is deliberately after the existing-position exit path above:
     # recovery mode blocks new BUYs without disabling SELL/protective management.
