@@ -66,6 +66,13 @@ class AlpacaExecutionSafetyTests(unittest.TestCase):
 
 
 class AlpacaExecutionAsyncSafetyTests(unittest.IsolatedAsyncioTestCase):
+    def test_unknown_and_pending_broker_statuses_are_treated_as_active(self):
+        from paper_trading.alpaca_execution import is_active_alpaca_order
+        for status in ("pending_review", "accepted_for_bidding", "held", "done_for_day", "unknown_future_status"):
+            self.assertTrue(is_active_alpaca_order({"status": status}))
+        for status in ("filled", "canceled", "expired", "rejected", "replaced"):
+            self.assertFalse(is_active_alpaca_order({"status": status}))
+
     async def test_get_open_orders_uses_active_order_filter_without_history_paging(self):
         with patch.dict(os.environ, {
             "ALPACA_PAPER_ONLY": "true",
