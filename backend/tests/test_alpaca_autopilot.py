@@ -8,9 +8,16 @@ from paper_trading.alpaca_autopilot import (
     _position_market_value, _protection_levels, execute_alpaca_momentum_signal,
 )
 from paper_trading.alpaca_execution import ALLOWED_PAIRS
+from paper_trading.autopilot import _new_entries_enabled
 
 
 class AlpacaMomentumRoutingTests(unittest.IsolatedAsyncioTestCase):
+    def test_new_entries_require_explicit_runtime_opt_in(self):
+        self.assertFalse(_new_entries_enabled(None))
+        self.assertFalse(_new_entries_enabled({"enabled": True}))
+        self.assertFalse(_new_entries_enabled({"new_entries_enabled": False}))
+        self.assertTrue(_new_entries_enabled({"new_entries_enabled": True}))
+
     def test_allowlist_is_limited_to_supported_crypto_pairs(self):
         self.assertEqual(ALLOWED_PAIRS, {"BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"})
         self.assertNotIn("XAU/USD", ALLOWED_PAIRS)
