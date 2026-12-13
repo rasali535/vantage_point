@@ -485,15 +485,29 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
     account = await client.get_account()
     positions = await client.get_positions()
     orders = await client.get_orders()
-    activities = {"fills": [], "crypto_fees": [], "fees": [], "errors": {}}
-    for activity_type, key in (("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees")):
+    activities = {
+        "fills": [], "crypto_fees": [], "fees": [],
+        "transfers": [], "miscellaneous": [], "errors": {},
+    }
+    for activity_type, key in (
+        ("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees"),
+        ("TRANS", "transfers"), ("MISC", "miscellaneous"),
+    ):
         try:
             activities[key] = await client.get_account_activities(activity_type)
         except Exception as exc:
             activities["errors"][activity_type] = type(exc).__name__
+    portfolio_history = None
+    portfolio_history_error = None
+    try:
+        portfolio_history = await client.get_portfolio_history()
+    except Exception as exc:
+        portfolio_history_error = type(exc).__name__
+    portfolio_history_summary = summarize_portfolio_history(portfolio_history)
     snapshot = build_portfolio_snapshot(
         account, positions, orders, synced_at=synced_at
     )
+    snapshot["portfolio_history_summary"] = portfolio_history_summary
 
     # These collections are intentionally isolated from paper_accounts,
     # trading_ledger, paper_autopilot_events and boardroom_history.
@@ -501,6 +515,35 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         {"_id": "current"}, snapshot, upsert=True
     )
     reconciliation = build_fill_position_reconciliation(positions, orders, activities)
+    reconciliation["portfolio_history"] = portfolio_history_summary
+    reconciliation["portfolio_history_error"] = portfolio_history_error
+    if portfolio_history_error:
+        reconciliation["discrepancies"].append({
+            "type": "portfolio_history_fetch_failed",
+            "error_type": portfolio_history_error,
+        })
+        reconciliation["reconciled"] = False
+    else:
+        try:
+            broker_equity = Decimal(str(account.get("equity") or "0"))
+            history_equity = Decimal(str(portfolio_history_summary.get("latest_equity")))
+            equity_difference = broker_equity - history_equity
+            reconciliation["portfolio_history_equity_difference_usd"] = str(
+                equity_difference.quantize(Decimal("0.00000001"))
+            )
+            if abs(equity_difference) > Decimal("1.00"):
+                reconciliation["discrepancies"].append({
+                    "type": "portfolio_history_equity_mismatch",
+                    "broker_equity": str(broker_equity),
+                    "history_equity": str(history_equity),
+                    "difference_usd": str(equity_difference),
+                })
+                reconciliation["reconciled"] = False
+        except (InvalidOperation, TypeError, ValueError):
+            reconciliation["discrepancies"].append({
+                "type": "portfolio_history_equity_unavailable",
+            })
+            reconciliation["reconciled"] = False
     active_buy_pairs = {
         normalize_alpaca_symbol(order.get("symbol"))
         for order in orders
@@ -571,6 +614,11 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "fill_activity_count": reconciliation["fill_activity_count"],
         "fee_activity_count": reconciliation["fee_activity_count"],
         "activity_fetch_errors": activities["errors"],
+        "portfolio_history": portfolio_history_summary,
+        "portfolio_history_error": portfolio_history_error,
+        "portfolio_history_equity_difference_usd": reconciliation.get(
+            "portfolio_history_equity_difference_usd"
+        ),
         "checked_at": snapshot["synced_at"],
     }
     await db.alpaca_paper_portfolio.update_one(
@@ -578,7 +626,10 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         {"$set": {"reconciliation": snapshot["reconciliation"]}},
     )
 
-    for activity_type, key in (("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees")):
+    for activity_type, key in (
+        ("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees"),
+        ("TRANS", "transfers"), ("MISC", "miscellaneous"),
+    ):
         for activity in activities[key]:
             activity_id = activity.get("id")
             if not activity_id:
@@ -594,6 +645,20 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             await db.alpaca_paper_activities.replace_one(
                 {"_id": activity_doc["_id"]}, activity_doc, upsert=True
             )
+
+    if portfolio_history is not None:
+        await db.alpaca_paper_portfolio_history.replace_one(
+            {"_id": "current"},
+            {
+                "_id": "current",
+                "provider": "alpaca",
+                "environment": "paper",
+                "observed_at": snapshot["synced_at"],
+                "summary": portfolio_history_summary,
+                "history": portfolio_history,
+            },
+            upsert=True,
+        )
 
     for order in snapshot["orders"]:
         order_doc = {
