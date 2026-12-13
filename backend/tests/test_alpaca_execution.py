@@ -66,6 +66,22 @@ class AlpacaExecutionSafetyTests(unittest.TestCase):
 
 
 class AlpacaExecutionAsyncSafetyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_get_open_orders_uses_active_order_filter_without_history_paging(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+        client._request = AsyncMock(return_value=[{"id": "open-1", "status": "new"}])
+        result = await client.get_open_orders()
+        self.assertEqual(result[0]["id"], "open-1")
+        params = client._request.await_args.kwargs["params"]
+        self.assertEqual(params, {"status": "open", "limit": 500, "direction": "desc"})
+
     async def test_get_orders_paginates_with_before_order_id(self):
         with patch.dict(os.environ, {
             "ALPACA_PAPER_ONLY": "true",
