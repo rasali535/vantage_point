@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 from paper_trading.alpaca_execution import (
@@ -65,6 +66,30 @@ class AlpacaExecutionSafetyTests(unittest.TestCase):
 
 
 class AlpacaExecutionAsyncSafetyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_get_orders_paginates_with_before_order_id(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+        first_page = [{"id": f"order-{index}"} for index in range(500)]
+        second_page = [{"id": "older-order"}]
+        client._request = AsyncMock(side_effect=[first_page, second_page])
+
+        orders = await client.get_orders()
+
+        self.assertEqual(len(orders), 501)
+        first_params = client._request.await_args_list[0].kwargs["params"]
+        second_params = client._request.await_args_list[1].kwargs["params"]
+        self.assertEqual(first_params["limit"], 500)
+        self.assertNotIn("before_order_id", first_params)
+        self.assertEqual(second_params["before_order_id"], "order-499")
+        self.assertNotIn("page_token", second_params)
+
     async def test_disallowed_pair_never_submits(self):
         with patch.dict(os.environ, {
             "ALPACA_PAPER_ONLY": "true",
