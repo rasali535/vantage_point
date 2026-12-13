@@ -159,6 +159,10 @@ def build_fill_position_reconciliation(
     crypto_fee_base_quantity = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
     total_fees_usd = Decimal("0")
     fee_data_complete = activities is None or not filled_trades
+    if activities is not None and filled_trades and (crypto_fees or usd_fees):
+        fee_data_complete = not any(
+            fee_type in activity_errors for fee_type in ("CFEE", "FEE")
+        )
     for fee_type in ("CFEE", "FEE"):
         if fee_type in activity_errors:
             fee_data_complete = False
