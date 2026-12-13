@@ -42,6 +42,62 @@ def _pick(source: dict, fields: tuple[str, ...]) -> dict:
     return {key: source.get(key) for key in fields if key in source}
 
 
+def summarize_portfolio_history(history: dict | None) -> dict:
+    """Extract broker-authoritative account equity, P&L and cash-flow totals."""
+    history = history if isinstance(history, dict) else {}
+
+    def last_decimal(key: str):
+        values = history.get(key)
+        if not isinstance(values, list) or not values:
+            return None
+        try:
+            value = Decimal(str(values[-1]))
+            return str(value) if value.is_finite() else None
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+
+    timestamps = history.get("timestamp")
+    latest_timestamp = None
+    if isinstance(timestamps, list) and timestamps:
+        try:
+            latest_timestamp = datetime.fromtimestamp(
+                float(timestamps[-1]), tz=timezone.utc
+            ).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            latest_timestamp = None
+
+    cashflow_by_type = {}
+    cashflow = history.get("cashflow")
+    if isinstance(cashflow, dict):
+        for activity_type, values in cashflow.items():
+            if not isinstance(values, list):
+                continue
+            total = Decimal("0")
+            for value in values:
+                try:
+                    amount = Decimal(str(value or "0"))
+                    if amount.is_finite():
+                        total += amount
+                except (InvalidOperation, TypeError, ValueError):
+                    continue
+            cashflow_by_type[str(activity_type)] = str(total.quantize(Decimal("0.00000001")))
+
+    net_cashflow = sum(
+        (Decimal(value) for value in cashflow_by_type.values()), Decimal("0")
+    )
+    return {
+        "base_value": str(history.get("base_value")) if history.get("base_value") is not None else None,
+        "latest_equity": last_decimal("equity"),
+        "latest_profit_loss": last_decimal("profit_loss"),
+        "latest_profit_loss_pct": last_decimal("profit_loss_pct"),
+        "latest_timestamp": latest_timestamp,
+        "timeframe": history.get("timeframe"),
+        "history_points": len(history.get("equity") or []),
+        "cashflow_by_type": cashflow_by_type,
+        "net_cashflow_usd": str(net_cashflow.quantize(Decimal("0.00000001"))),
+    }
+
+
 def build_fill_position_reconciliation(
     positions: list, orders: list, activities: dict | None = None
 ) -> dict:
@@ -73,6 +129,8 @@ def build_fill_position_reconciliation(
     fill_activities = (activities or {}).get("fills") if activities is not None else None
     crypto_fees = (activities or {}).get("crypto_fees", []) if activities is not None else []
     usd_fees = (activities or {}).get("fees", []) if activities is not None else []
+    transfers = (activities or {}).get("transfers", []) if activities is not None else []
+    miscellaneous = (activities or {}).get("miscellaneous", []) if activities is not None else []
     use_activity_fills = fill_activities is not None and "FILL" not in activity_errors
     if "FILL" in activity_errors:
         discrepancies.append({
@@ -170,6 +228,13 @@ def build_fill_position_reconciliation(
                 "type": "account_activity_fetch_failed",
                 "activity_type": fee_type,
                 "error_type": activity_errors[fee_type],
+            })
+    for activity_type in ("TRANS", "MISC"):
+        if activity_type in activity_errors:
+            discrepancies.append({
+                "type": "account_activity_fetch_failed",
+                "activity_type": activity_type,
+                "error_type": activity_errors[activity_type],
             })
     if activities is not None and filled_trades and not (crypto_fees or usd_fees):
         fee_data_complete = False
@@ -298,6 +363,40 @@ def build_fill_position_reconciliation(
                 "quantity_difference": str(difference),
             })
 
+    non_trade_cashflow_by_type = {}
+    non_trade_asset_activities = []
+    for activity in transfers + miscellaneous:
+        if not isinstance(activity, dict):
+            continue
+        activity_type = str(activity.get("activity_type") or "OTHER").upper()
+        # MISC is a broad Alpaca alias and can include CFEE/FEE records already
+        # accounted for above. Do not double-count those fees as cash transfers.
+        if activity_type in {"CFEE", "FEE"}:
+            continue
+        try:
+            net_amount = Decimal(str(activity.get("net_amount") or "0"))
+            non_trade_cashflow_by_type[activity_type] = (
+                non_trade_cashflow_by_type.get(activity_type, Decimal("0")) + net_amount
+            )
+        except (InvalidOperation, TypeError, ValueError):
+            discrepancies.append({"type": "invalid_non_trade_cashflow", "activity_type": activity_type})
+        try:
+            activity_quantity = Decimal(str(activity.get("qty") or "0"))
+        except (InvalidOperation, TypeError, ValueError):
+            activity_quantity = Decimal("0")
+        if activity.get("symbol") and activity_quantity != 0:
+            non_trade_asset_activities.append({
+                "activity_type": activity_type,
+                "symbol": str(activity.get("symbol")),
+                "qty": str(activity_quantity),
+                "description": str(activity.get("description") or ""),
+            })
+    if non_trade_asset_activities:
+        discrepancies.append({
+            "type": "non_trade_asset_activity_requires_review",
+            "count": len(non_trade_asset_activities),
+        })
+
     gross_realized = sum(realized_by_pair.values(), Decimal("0"))
     net_realized = gross_realized - total_fees_usd
     fee_activity_count = len(crypto_fees) + len(usd_fees)
@@ -309,6 +408,16 @@ def build_fill_position_reconciliation(
         "crypto_fee_activity_count": len(crypto_fees),
         "usd_fee_activity_count": len(usd_fees),
         "fee_activity_count": fee_activity_count,
+        "transfer_activity_count": len(transfers),
+        "misc_activity_count": len(miscellaneous),
+        "non_trade_cashflow_by_type": {
+            key: str(value.quantize(Decimal("0.00000001")))
+            for key, value in non_trade_cashflow_by_type.items()
+        },
+        "non_trade_cashflow_usd": str(
+            sum(non_trade_cashflow_by_type.values(), Decimal("0")).quantize(Decimal("0.00000001"))
+        ),
+        "non_trade_asset_activities": non_trade_asset_activities,
         "crypto_fee_base_quantity_by_pair": {
             pair: str(value) for pair, value in crypto_fee_base_quantity.items()
         },
@@ -384,15 +493,29 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
     account = await client.get_account()
     positions = await client.get_positions()
     orders = await client.get_orders()
-    activities = {"fills": [], "crypto_fees": [], "fees": [], "errors": {}}
-    for activity_type, key in (("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees")):
+    activities = {
+        "fills": [], "crypto_fees": [], "fees": [],
+        "transfers": [], "miscellaneous": [], "errors": {},
+    }
+    for activity_type, key in (
+        ("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees"),
+        ("TRANS", "transfers"), ("MISC", "miscellaneous"),
+    ):
         try:
             activities[key] = await client.get_account_activities(activity_type)
         except Exception as exc:
             activities["errors"][activity_type] = type(exc).__name__
+    portfolio_history = None
+    portfolio_history_error = None
+    try:
+        portfolio_history = await client.get_portfolio_history()
+    except Exception as exc:
+        portfolio_history_error = type(exc).__name__
+    portfolio_history_summary = summarize_portfolio_history(portfolio_history)
     snapshot = build_portfolio_snapshot(
         account, positions, orders, synced_at=synced_at
     )
+    snapshot["portfolio_history_summary"] = portfolio_history_summary
 
     # These collections are intentionally isolated from paper_accounts,
     # trading_ledger, paper_autopilot_events and boardroom_history.
@@ -400,6 +523,35 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         {"_id": "current"}, snapshot, upsert=True
     )
     reconciliation = build_fill_position_reconciliation(positions, orders, activities)
+    reconciliation["portfolio_history"] = portfolio_history_summary
+    reconciliation["portfolio_history_error"] = portfolio_history_error
+    if portfolio_history_error:
+        reconciliation["discrepancies"].append({
+            "type": "portfolio_history_fetch_failed",
+            "error_type": portfolio_history_error,
+        })
+        reconciliation["reconciled"] = False
+    else:
+        try:
+            broker_equity = Decimal(str(account.get("equity") or "0"))
+            history_equity = Decimal(str(portfolio_history_summary.get("latest_equity")))
+            equity_difference = broker_equity - history_equity
+            reconciliation["portfolio_history_equity_difference_usd"] = str(
+                equity_difference.quantize(Decimal("0.00000001"))
+            )
+            if abs(equity_difference) > Decimal("1.00"):
+                reconciliation["discrepancies"].append({
+                    "type": "portfolio_history_equity_mismatch",
+                    "broker_equity": str(broker_equity),
+                    "history_equity": str(history_equity),
+                    "difference_usd": str(equity_difference),
+                })
+                reconciliation["reconciled"] = False
+        except (InvalidOperation, TypeError, ValueError):
+            reconciliation["discrepancies"].append({
+                "type": "portfolio_history_equity_unavailable",
+            })
+            reconciliation["reconciled"] = False
     active_buy_pairs = {
         normalize_alpaca_symbol(order.get("symbol"))
         for order in orders
@@ -470,6 +622,11 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "fill_activity_count": reconciliation["fill_activity_count"],
         "fee_activity_count": reconciliation["fee_activity_count"],
         "activity_fetch_errors": activities["errors"],
+        "portfolio_history": portfolio_history_summary,
+        "portfolio_history_error": portfolio_history_error,
+        "portfolio_history_equity_difference_usd": reconciliation.get(
+            "portfolio_history_equity_difference_usd"
+        ),
         "checked_at": snapshot["synced_at"],
     }
     await db.alpaca_paper_portfolio.update_one(
@@ -477,8 +634,18 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         {"$set": {"reconciliation": snapshot["reconciliation"]}},
     )
 
-    for activity_type, key in (("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees")):
+    for activity_type, key in (
+        ("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees"),
+        ("TRANS", "transfers"), ("MISC", "miscellaneous"),
+    ):
         for activity in activities[key]:
+            actual_activity_type = str(
+                activity.get("activity_type") or activity_type
+            ).upper()
+            # MISC is an alias that can include CFEE/FEE entries already stored
+            # from their dedicated endpoints. Avoid overwriting those records.
+            if activity_type == "MISC" and actual_activity_type in {"CFEE", "FEE"}:
+                continue
             activity_id = activity.get("id")
             if not activity_id:
                 continue
@@ -493,6 +660,20 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             await db.alpaca_paper_activities.replace_one(
                 {"_id": activity_doc["_id"]}, activity_doc, upsert=True
             )
+
+    if portfolio_history is not None:
+        await db.alpaca_paper_portfolio_history.replace_one(
+            {"_id": "current"},
+            {
+                "_id": "current",
+                "provider": "alpaca",
+                "environment": "paper",
+                "observed_at": snapshot["synced_at"],
+                "summary": portfolio_history_summary,
+                "history": portfolio_history,
+            },
+            upsert=True,
+        )
 
     for order in snapshot["orders"]:
         order_doc = {

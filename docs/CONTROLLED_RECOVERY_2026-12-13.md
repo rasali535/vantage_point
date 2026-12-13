@@ -23,9 +23,10 @@ Pull request: #107
 - Adds `paper_runtime.autopilot.new_entries_enabled`; only explicit `true` permits new entries. Missing or false means paused.
 - Keeps the worker, Alpaca position reads, and protective-exit manager enabled while entry permission is false.
 - Fetches Alpaca orders in 500-order pages using `before_order_id`; the protective monitor uses the lightweight `status=open` query.
-- Fetches paginated Alpaca FILL, CFEE and FEE account activities.
+- Fetches paginated Alpaca FILL, CFEE, FEE, TRANS and MISC account activities, plus the broker's account-level portfolio history.
 - Reconciles signed individual fill quantities, including partial fills, against broker positions after applying base-asset crypto fees.
 - Computes gross and fee-adjusted net realized P&L using individual fill prices and timestamps; missing fill/fee activities fail closed.
+- Compares broker equity against Alpaca portfolio history and reports external cash flows or non-trade asset adjustments that need review.
 - Records every reconciliation in `alpaca_paper_reconciliation`.
 - Marks stale position-control documents as orphaned/manual-review-required; does not delete or fabricate records.
 - Blocks new BUYs when reconciliation is incomplete or discrepancies remain.

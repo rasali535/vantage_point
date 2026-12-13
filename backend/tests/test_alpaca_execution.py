@@ -96,6 +96,30 @@ class AlpacaExecutionAsyncSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_call.kwargs["params"], {"page_size": 100, "direction": "asc"})
         self.assertEqual(second_call.kwargs["params"]["page_token"], "activity-99")
 
+    async def test_portfolio_history_uses_continuous_no_reset_parameters(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+        expected = {"base_value": "100000", "equity": [100000]}
+        client._request = AsyncMock(return_value=expected)
+
+        result = await client.get_portfolio_history()
+
+        self.assertEqual(result, expected)
+        call = client._request.await_args
+        self.assertEqual(call.args[1], "/v2/account/portfolio/history")
+        self.assertEqual(call.kwargs["params"], {
+            "period": "all",
+            "intraday_reporting": "continuous",
+            "pnl_reset": "no_reset",
+        })
+
     async def test_account_activities_reject_unsupported_type(self):
         with patch.dict(os.environ, {
             "ALPACA_PAPER_ONLY": "true",

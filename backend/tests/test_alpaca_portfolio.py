@@ -142,6 +142,45 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
         self.assertTrue(report["fee_data_complete"])
         self.assertTrue(report["reconciled"])
 
+    def test_portfolio_history_summary_reports_latest_equity_pnl_and_cashflows(self):
+        from paper_trading.alpaca_portfolio import summarize_portfolio_history
+
+        summary = summarize_portfolio_history({
+            "base_value": "100000",
+            "equity": [100000, 97198.37],
+            "profit_loss": [0, -2801.63],
+            "profit_loss_pct": [0, -2.80163],
+            "timestamp": [1796860800, 1796947200],
+            "cashflow": {"CSD": [1000, 0], "CSW": [0, -700]},
+            "timeframe": "1D",
+        })
+
+        self.assertEqual(summary["base_value"], "100000")
+        self.assertEqual(summary["latest_equity"], "97198.37")
+        self.assertEqual(summary["latest_profit_loss"], "-2801.63")
+        self.assertEqual(summary["net_cashflow_usd"], "300.00000000")
+        self.assertEqual(summary["cashflow_by_type"]["CSD"], "1000.00000000")
+        self.assertEqual(summary["cashflow_by_type"]["CSW"], "-700.00000000")
+        self.assertEqual(summary["history_points"], 2)
+
+    def test_non_trade_activities_are_reported_without_double_counting_fees(self):
+        activities = {
+            "fills": [], "crypto_fees": [], "fees": [],
+            "transfers": [{"activity_type": "CSD", "net_amount": "500"}],
+            "miscellaneous": [
+                {"activity_type": "CFEE", "net_amount": "0", "symbol": "BTCUSD", "qty": "-0.01"},
+                {"activity_type": "JNL", "net_amount": "0", "symbol": "ETHUSD", "qty": "-0.02"},
+            ],
+            "errors": {},
+        }
+        report = build_fill_position_reconciliation([], [], activities)
+        self.assertEqual(report["non_trade_cashflow_usd"], "500.00000000")
+        self.assertEqual(len(report["non_trade_asset_activities"]), 1)
+        self.assertEqual(
+            report["non_trade_asset_activities"][0]["activity_type"], "JNL"
+        )
+        self.assertFalse(report["reconciled"])
+
     def test_missing_crypto_fee_activities_keep_reconciliation_blocked(self):
         orders = [{
             "symbol": "BTC/USD", "side": "buy", "status": "filled",
