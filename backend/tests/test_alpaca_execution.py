@@ -73,6 +73,42 @@ class AlpacaExecutionAsyncSafetyTests(unittest.IsolatedAsyncioTestCase):
         for status in ("filled", "canceled", "expired", "rejected", "replaced"):
             self.assertFalse(is_active_alpaca_order({"status": status}))
 
+    async def test_account_activities_paginate_with_activity_id(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+        first_page = [{"id": f"activity-{index}"} for index in range(100)]
+        second_page = [{"id": "older-activity"}]
+        client._request = AsyncMock(side_effect=[first_page, second_page])
+
+        activities = await client.get_account_activities("CFEE")
+
+        self.assertEqual(len(activities), 101)
+        first_call = client._request.await_args_list[0]
+        second_call = client._request.await_args_list[1]
+        self.assertEqual(first_call.args[1], "/v2/account/activities/CFEE")
+        self.assertEqual(first_call.kwargs["params"], {"page_size": 100, "direction": "asc"})
+        self.assertEqual(second_call.kwargs["params"]["page_token"], "activity-99")
+
+    async def test_account_activities_reject_unsupported_type(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+        with self.assertRaisesRegex(AlpacaExecutionError, "Unsupported"):
+            await client.get_account_activities("ORDER")
+
     async def test_get_open_orders_uses_active_order_filter_without_history_paging(self):
         with patch.dict(os.environ, {
             "ALPACA_PAPER_ONLY": "true",

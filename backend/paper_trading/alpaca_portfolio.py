@@ -42,8 +42,10 @@ def _pick(source: dict, fields: tuple[str, ...]) -> dict:
     return {key: source.get(key) for key in fields if key in source}
 
 
-def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
-    """Compare signed cumulative filled quantities with Alpaca's actual positions."""
+def build_fill_position_reconciliation(
+    positions: list, orders: list, activities: dict | None = None
+) -> dict:
+    """Reconcile broker positions using fills and credited-asset crypto fees."""
     broker_positions = {}
     unsupported_positions = []
     for position in positions:
@@ -61,64 +63,191 @@ def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
         broker_positions[pair] = quantity
 
     net_fills = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
-    filled_order_counts = {pair: 0 for pair in ALLOWED_PAIRS}
-    filled_orders = []
+    gross_fills = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
+    fill_counts = {pair: 0 for pair in ALLOWED_PAIRS}
     discrepancies = [
         {"type": "unsupported_broker_position", "pair": pair}
         for pair in unsupported_positions
     ]
-    for order in orders:
-        if not isinstance(order, dict) or not order.get("symbol"):
-            continue
-        pair = normalize_alpaca_symbol(order.get("symbol"))
-        try:
-            filled = Decimal(str(order.get("filled_qty") or "0"))
-        except (InvalidOperation, TypeError, ValueError):
-            continue
-        if not filled.is_finite() or filled <= 0:
-            continue
-        if pair not in net_fills:
-            discrepancies.append({"type": "unsupported_filled_order", "pair": pair})
-            continue
-        side = str(order.get("side") or "").lower()
-        if side == "buy":
-            net_fills[pair] += filled
-        elif side == "sell":
-            net_fills[pair] -= filled
-        else:
-            discrepancies.append({"type": "unknown_filled_order_side", "pair": pair})
-            continue
-        filled_order_counts[pair] += 1
-        filled_orders.append({**order, "_normalized_pair": pair, "_filled_quantity": filled})
+    activity_errors = (activities or {}).get("errors", {}) if activities is not None else {}
+    fill_activities = (activities or {}).get("fills") if activities is not None else None
+    crypto_fees = (activities or {}).get("crypto_fees", []) if activities is not None else []
+    usd_fees = (activities or {}).get("fees", []) if activities is not None else []
+    use_activity_fills = fill_activities is not None and "FILL" not in activity_errors
+    if "FILL" in activity_errors:
+        discrepancies.append({
+            "type": "account_activity_fetch_failed",
+            "activity_type": "FILL",
+            "error_type": activity_errors["FILL"],
+        })
 
-    # Independently calculate gross realized P&L using broker order fill prices
-    # and weighted-average long cost. Fees are deliberately excluded.
+    filled_trades = []
+    if use_activity_fills:
+        for activity in fill_activities:
+            if not isinstance(activity, dict) or not activity.get("symbol"):
+                continue
+            pair = normalize_alpaca_symbol(activity.get("symbol"))
+            try:
+                quantity = abs(Decimal(str(activity.get("qty") or "0")))
+                price = Decimal(str(activity.get("price")))
+            except (InvalidOperation, TypeError, ValueError):
+                discrepancies.append({"type": "invalid_fill_activity", "pair": pair})
+                continue
+            if not quantity.is_finite() or quantity <= 0:
+                continue
+            if pair not in net_fills:
+                discrepancies.append({"type": "unsupported_filled_order", "pair": pair})
+                continue
+            side = str(activity.get("side") or "").lower()
+            if side == "buy":
+                net_fills[pair] += quantity
+                gross_fills[pair] += quantity
+            elif side == "sell":
+                net_fills[pair] -= quantity
+                gross_fills[pair] -= quantity
+            else:
+                discrepancies.append({"type": "unknown_filled_order_side", "pair": pair})
+                continue
+            fill_counts[pair] += 1
+            filled_trades.append({
+                "_normalized_pair": pair,
+                "_filled_quantity": quantity,
+                "_fill_price": price,
+                "_fill_side": side,
+                "_fill_timestamp": activity.get("transaction_time"),
+                "_order_id": str(activity.get("order_id") or ""),
+            })
+        if orders and not fill_activities:
+            discrepancies.append({"type": "missing_fill_activity_history"})
+    else:
+        # Backward-compatible fallback for unit tests and diagnostic callers.
+        for order in orders:
+            if not isinstance(order, dict) or not order.get("symbol"):
+                continue
+            pair = normalize_alpaca_symbol(order.get("symbol"))
+            try:
+                quantity = Decimal(str(order.get("filled_qty") or "0"))
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+            if not quantity.is_finite() or quantity <= 0:
+                continue
+            if pair not in net_fills:
+                discrepancies.append({"type": "unsupported_filled_order", "pair": pair})
+                continue
+            side = str(order.get("side") or "").lower()
+            if side == "buy":
+                net_fills[pair] += quantity
+                gross_fills[pair] += quantity
+            elif side == "sell":
+                net_fills[pair] -= quantity
+                gross_fills[pair] -= quantity
+            else:
+                discrepancies.append({"type": "unknown_filled_order_side", "pair": pair})
+                continue
+            fill_counts[pair] += 1
+            filled_trades.append({
+                "_normalized_pair": pair,
+                "_filled_quantity": quantity,
+                "_fill_price": order.get("filled_avg_price"),
+                "_fill_side": side,
+                "_fill_timestamp": (
+                    order.get("filled_at") or order.get("updated_at") or order.get("submitted_at")
+                ),
+                "_order_id": str(order.get("id") or ""),
+            })
+
+    crypto_fee_base_quantity = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
+    total_fees_usd = Decimal("0")
+    fee_data_complete = activities is None or not filled_trades
+    if activities is not None and filled_trades and (crypto_fees or usd_fees):
+        fee_data_complete = not any(
+            fee_type in activity_errors for fee_type in ("CFEE", "FEE")
+        )
+    for fee_type in ("CFEE", "FEE"):
+        if fee_type in activity_errors:
+            fee_data_complete = False
+            discrepancies.append({
+                "type": "account_activity_fetch_failed",
+                "activity_type": fee_type,
+                "error_type": activity_errors[fee_type],
+            })
+    if activities is not None and filled_trades and not (crypto_fees or usd_fees):
+        fee_data_complete = False
+        discrepancies.append({"type": "missing_fee_activity_history"})
+
+    for fee in crypto_fees:
+        if not isinstance(fee, dict):
+            fee_data_complete = False
+            continue
+        pair = normalize_alpaca_symbol(fee.get("symbol") or "")
+        description = str(fee.get("description") or "").lower()
+        try:
+            fee_quantity = Decimal(str(fee.get("qty") or "0"))
+        except (InvalidOperation, TypeError, ValueError):
+            fee_data_complete = False
+            discrepancies.append({"type": "invalid_crypto_fee_quantity", "pair": pair})
+            continue
+        if "non usd" in description or "non-usd" in description:
+            if pair not in net_fills:
+                fee_data_complete = False
+                discrepancies.append({"type": "unsupported_base_asset_fee", "pair": pair})
+                continue
+            net_fills[pair] += fee_quantity
+            crypto_fee_base_quantity[pair] += fee_quantity
+            try:
+                fee_price = Decimal(str(fee.get("price")))
+                if fee_price <= 0:
+                    raise InvalidOperation
+                total_fees_usd += abs(fee_quantity) * fee_price
+            except (InvalidOperation, TypeError, ValueError):
+                fee_data_complete = False
+                discrepancies.append({"type": "base_asset_fee_missing_price", "pair": pair})
+        elif "usd" in description:
+            try:
+                fee_amount = abs(Decimal(str(fee.get("qty") or fee.get("net_amount") or "0")))
+                total_fees_usd += fee_amount
+            except (InvalidOperation, TypeError, ValueError):
+                fee_data_complete = False
+                discrepancies.append({"type": "invalid_usd_crypto_fee", "pair": pair})
+        else:
+            fee_data_complete = False
+            discrepancies.append({"type": "unknown_crypto_fee_denomination", "pair": pair})
+
+    for fee in usd_fees:
+        if not isinstance(fee, dict):
+            fee_data_complete = False
+            continue
+        try:
+            # Negative net_amount is a fee; positive values are rebates.
+            total_fees_usd -= Decimal(str(fee.get("net_amount") or "0"))
+        except (InvalidOperation, TypeError, ValueError):
+            fee_data_complete = False
+            discrepancies.append({"type": "invalid_usd_fee_activity"})
+
     running = {
         pair: {"quantity": Decimal("0"), "average_cost": Decimal("0")}
         for pair in ALLOWED_PAIRS
     }
     realized_by_pair = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
     pnl_complete = True
-    filled_orders.sort(key=lambda item: str(
-        item.get("filled_at") or item.get("updated_at") or item.get("submitted_at") or ""
-    ))
-    for order in filled_orders:
-        pair = order["_normalized_pair"]
-        side = str(order.get("side") or "").lower()
-        quantity = order["_filled_quantity"]
-        timestamp = order.get("filled_at") or order.get("updated_at") or order.get("submitted_at")
+    filled_trades.sort(key=lambda item: str(item.get("_fill_timestamp") or ""))
+    for fill in filled_trades:
+        pair = fill["_normalized_pair"]
+        side = fill["_fill_side"]
+        quantity = fill["_filled_quantity"]
+        timestamp = fill.get("_fill_timestamp")
         if not timestamp:
             discrepancies.append({"type": "filled_order_missing_timestamp", "pair": pair})
             pnl_complete = False
         try:
-            price = Decimal(str(order.get("filled_avg_price")))
+            price = Decimal(str(fill.get("_fill_price")))
             if not price.is_finite() or price <= 0:
                 raise InvalidOperation
         except (InvalidOperation, TypeError, ValueError):
             discrepancies.append({
                 "type": "filled_order_missing_average_price",
                 "pair": pair,
-                "order_id": str(order.get("id") or ""),
+                "order_id": fill.get("_order_id", ""),
             })
             pnl_complete = False
             continue
@@ -148,15 +277,16 @@ def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
         broker_qty = broker_positions.get(pair, Decimal("0"))
         net_qty = net_fills[pair]
         difference = net_qty - broker_qty
-        row = {
+        rows.append({
             "pair": pair,
             "broker_quantity": str(broker_qty) if broker_qty is not None else None,
+            "gross_filled_quantity": str(gross_fills[pair]),
+            "base_asset_fee_quantity": str(crypto_fee_base_quantity[pair]),
             "net_filled_quantity": str(net_qty),
             "quantity_difference": str(difference) if broker_qty is not None else None,
-            "filled_order_count": filled_order_counts[pair],
+            "fill_count": fill_counts[pair],
             "broker_position_present": pair in broker_positions,
-        }
-        rows.append(row)
+        })
         if broker_qty is None:
             discrepancies.append({"type": "invalid_broker_position_quantity", "pair": pair})
         elif abs(difference) > tolerance:
@@ -167,20 +297,34 @@ def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
                 "net_filled_quantity": str(net_qty),
                 "quantity_difference": str(difference),
             })
+
+    gross_realized = sum(realized_by_pair.values(), Decimal("0"))
+    net_realized = gross_realized - total_fees_usd
+    fee_activity_count = len(crypto_fees) + len(usd_fees)
+    net_pnl_complete = pnl_complete and fee_data_complete
     return {
         "orders_examined": len(orders),
         "positions_examined": len(positions),
-        "items": rows,
-        "gross_realized_pnl_usd": str(
-            sum(realized_by_pair.values(), Decimal("0")).quantize(Decimal("0.00000001"))
-        ),
+        "fill_activity_count": len(fill_activities or []) if use_activity_fills else 0,
+        "crypto_fee_activity_count": len(crypto_fees),
+        "usd_fee_activity_count": len(usd_fees),
+        "fee_activity_count": fee_activity_count,
+        "crypto_fee_base_quantity_by_pair": {
+            pair: str(value) for pair, value in crypto_fee_base_quantity.items()
+        },
+        "total_fees_usd": str(total_fees_usd.quantize(Decimal("0.00000001"))),
+        "gross_realized_pnl_usd": str(gross_realized.quantize(Decimal("0.00000001"))),
         "gross_realized_pnl_by_pair": {
             pair: str(value.quantize(Decimal("0.00000001")))
             for pair, value in realized_by_pair.items()
         },
+        "net_realized_pnl_usd": str(net_realized.quantize(Decimal("0.00000001"))),
         "gross_realized_pnl_complete": pnl_complete,
+        "net_realized_pnl_complete": net_pnl_complete,
+        "fee_data_complete": fee_data_complete,
+        "items": rows,
         "discrepancies": discrepancies,
-        "reconciled": not discrepancies and pnl_complete,
+        "reconciled": not discrepancies and net_pnl_complete,
     }
 
 
@@ -236,10 +380,16 @@ def build_portfolio_snapshot(
 
 
 async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = None) -> dict:
-    """Fetch broker state and persist it in collections dedicated to Alpaca."""
+    """Fetch broker state, fills and fees; persist a complete audit snapshot."""
     account = await client.get_account()
     positions = await client.get_positions()
     orders = await client.get_orders()
+    activities = {"fills": [], "crypto_fees": [], "fees": [], "errors": {}}
+    for activity_type, key in (("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees")):
+        try:
+            activities[key] = await client.get_account_activities(activity_type)
+        except Exception as exc:
+            activities["errors"][activity_type] = type(exc).__name__
     snapshot = build_portfolio_snapshot(
         account, positions, orders, synced_at=synced_at
     )
@@ -249,7 +399,7 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
     await db.alpaca_paper_portfolio.replace_one(
         {"_id": "current"}, snapshot, upsert=True
     )
-    reconciliation = build_fill_position_reconciliation(positions, orders)
+    reconciliation = build_fill_position_reconciliation(positions, orders, activities)
     active_buy_pairs = {
         normalize_alpaca_symbol(order.get("symbol"))
         for order in orders
@@ -296,6 +446,7 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             })
             reconciliation["reconciled"] = False
 
+    reconciliation["activity_fetch_errors"] = activities["errors"]
     reconciliation["_id"] = f"reconciliation:{snapshot['synced_at']}"
     reconciliation["created_at"] = snapshot["synced_at"]
     reconciliation["provider"] = "alpaca"
@@ -312,12 +463,36 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "gross_realized_pnl_usd": reconciliation["gross_realized_pnl_usd"],
         "gross_realized_pnl_complete": reconciliation["gross_realized_pnl_complete"],
         "gross_realized_pnl_by_pair": reconciliation["gross_realized_pnl_by_pair"],
+        "net_realized_pnl_usd": reconciliation["net_realized_pnl_usd"],
+        "net_realized_pnl_complete": reconciliation["net_realized_pnl_complete"],
+        "total_fees_usd": reconciliation["total_fees_usd"],
+        "fee_data_complete": reconciliation["fee_data_complete"],
+        "fill_activity_count": reconciliation["fill_activity_count"],
+        "fee_activity_count": reconciliation["fee_activity_count"],
+        "activity_fetch_errors": activities["errors"],
         "checked_at": snapshot["synced_at"],
     }
     await db.alpaca_paper_portfolio.update_one(
         {"_id": "current"},
         {"$set": {"reconciliation": snapshot["reconciliation"]}},
     )
+
+    for activity_type, key in (("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees")):
+        for activity in activities[key]:
+            activity_id = activity.get("id")
+            if not activity_id:
+                continue
+            activity_doc = {
+                "_id": str(activity_id),
+                "provider": "alpaca",
+                "environment": "paper",
+                "activity_type": activity_type,
+                "observed_at": snapshot["synced_at"],
+                "activity": activity,
+            }
+            await db.alpaca_paper_activities.replace_one(
+                {"_id": activity_doc["_id"]}, activity_doc, upsert=True
+            )
 
     for order in snapshot["orders"]:
         order_doc = {

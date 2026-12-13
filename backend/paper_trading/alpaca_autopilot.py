@@ -321,6 +321,7 @@ async def manage_alpaca_protective_exits(db) -> dict:
 
 async def execute_alpaca_momentum_signal(
     db, pair: str, ticker: dict, candles_15m: list, candles_1h: list,
+    *, portfolio_snapshot: dict | None = None,
 ) -> dict:
     """Reconcile and manage one allowlisted crypto symbol using Alpaca paper only."""
     pair = str(pair).strip().upper()
@@ -331,14 +332,14 @@ async def execute_alpaca_momentum_signal(
         client = AlpacaPaperExecutionClient()
     except AlpacaExecutionDisabled as exc:
         return {"pair": pair, "decision": "DISABLED", "reason": str(exc)}
-    account = await client._get_account()
-    positions = await client.get_positions()
-    orders = await client.get_orders()
+    # The worker supplies one fully reconciled snapshot per cycle to avoid
+    # repeatedly paging the full order/fill/fee history for each market.
+    snapshot = portfolio_snapshot or await sync_alpaca_paper_portfolio(db, client)
+    account = snapshot.get("account") or {}
+    positions = snapshot.get("positions") or []
+    orders = snapshot.get("orders") or []
     if not isinstance(positions, list) or not isinstance(orders, list):
         raise AlpacaExecutionError("Alpaca position/order reconciliation response was invalid.")
-
-    # Persist the broker's actual state before making any strategy decision.
-    snapshot = await sync_alpaca_paper_portfolio(db, client)
     reconciliation = snapshot.get("reconciliation") or {}
     broker_position = next(
         (p for p in positions if isinstance(p, dict) and normalize_alpaca_symbol(p.get("symbol")) == pair),
