@@ -122,8 +122,8 @@ class AlpacaPaperExecutionClient:
     async def get_orders(self) -> list:
         """Fetch the complete available order history, including partial/cancelled fills.
 
-        Alpaca returns orders newest-first. Use the last order ID as the next
-        page token and fail closed if pagination becomes ambiguous.
+        Alpaca returns orders newest-first. Use before_order_id with the last
+        order ID because the Trading API order list has no next_page_token.
         """
         orders: list[dict] = []
         page_token: str | None = None
@@ -132,7 +132,7 @@ class AlpacaPaperExecutionClient:
         for _ in range(20):
             params = {"status": "all", "limit": page_size, "direction": "desc"}
             if page_token:
-                params["page_token"] = page_token
+                params["before_order_id"] = page_token
             page = await self._request("GET", "/v2/orders", params=params)
             if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
                 raise AlpacaExecutionError("Alpaca orders response was invalid.")
