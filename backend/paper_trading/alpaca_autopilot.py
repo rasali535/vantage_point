@@ -14,7 +14,8 @@ from decimal import Decimal, ROUND_DOWN
 from agents.contracts import TradeAction
 from paper_trading.alpaca_execution import (
     ALLOWED_PAIRS, AlpacaExecutionDisabled, AlpacaExecutionError,
-    AlpacaPaperExecutionClient, _client_order_id, normalize_alpaca_symbol,
+    AlpacaPaperExecutionClient, _client_order_id, is_active_alpaca_order,
+    normalize_alpaca_symbol,
 )
 from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio
 from markets.providers.alpaca_market_data import AlpacaMarketData
