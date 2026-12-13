@@ -142,6 +142,28 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
         self.assertTrue(report["fee_data_complete"])
         self.assertTrue(report["reconciled"])
 
+    def test_missing_crypto_fee_activities_keep_reconciliation_blocked(self):
+        orders = [{
+            "symbol": "BTC/USD", "side": "buy", "status": "filled",
+            "filled_qty": "1", "filled_avg_price": "100",
+        }]
+        activities = {
+            "fills": [{
+                "symbol": "BTCUSD", "side": "buy", "qty": "1",
+                "price": "100", "transaction_time": "2026-12-10T10:00:00Z",
+            }],
+            "crypto_fees": [],
+            "fees": [],
+            "errors": {},
+        }
+        report = build_fill_position_reconciliation([], orders, activities)
+        self.assertFalse(report["fee_data_complete"])
+        self.assertFalse(report["net_realized_pnl_complete"])
+        self.assertFalse(report["reconciled"])
+        self.assertIn("missing_fee_activity_history", {
+            item["type"] for item in report["discrepancies"]
+        })
+
     def test_usd_crypto_fee_and_usd_fee_are_included_in_net_realized_pnl(self):
         positions = []
         orders = [
