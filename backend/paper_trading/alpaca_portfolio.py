@@ -536,10 +536,31 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             broker_equity = Decimal(str(account.get("equity") or "0"))
             history_equity = Decimal(str(portfolio_history_summary.get("latest_equity")))
             equity_difference = broker_equity - history_equity
-            reconciliation["portfolio_history_equity_difference_usd"] = str(
+            reconciliation["current_vs_last_history_equity_change_usd"] = str(
                 equity_difference.quantize(Decimal("0.00000001"))
             )
-            if abs(equity_difference) > Decimal("1.00"):
+            history_timestamp_value = portfolio_history_summary.get("latest_timestamp")
+            history_age_seconds = None
+            history_is_stale = True
+            if history_timestamp_value:
+                history_timestamp = datetime.fromisoformat(history_timestamp_value)
+                if history_timestamp.tzinfo is None:
+                    history_timestamp = history_timestamp.replace(tzinfo=timezone.utc)
+                history_age_seconds = max(
+                    0.0, (datetime.now(timezone.utc) - history_timestamp).total_seconds()
+                )
+                history_is_stale = history_age_seconds > 36 * 60 * 60
+            reconciliation["portfolio_history_stale"] = history_is_stale
+            reconciliation["portfolio_history_age_seconds"] = history_age_seconds
+            if history_is_stale:
+                reconciliation["discrepancies"].append({
+                    "type": "portfolio_history_stale",
+                    "latest_timestamp": history_timestamp_value,
+                    "age_seconds": history_age_seconds,
+                    "current_vs_last_history_equity_change_usd": str(equity_difference),
+                })
+                reconciliation["reconciled"] = False
+            elif abs(equity_difference) > Decimal("1.00"):
                 reconciliation["discrepancies"].append({
                     "type": "portfolio_history_equity_mismatch",
                     "broker_equity": str(broker_equity),
@@ -547,7 +568,29 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
                     "difference_usd": str(equity_difference),
                 })
                 reconciliation["reconciled"] = False
-        except (InvalidOperation, TypeError, ValueError):
+
+            base_value = Decimal(str(portfolio_history_summary.get("base_value")))
+            external_cashflow = Decimal(str(
+                portfolio_history_summary.get("net_cashflow_usd") or "0"
+            ))
+            account_total_pnl = broker_equity - base_value - external_cashflow
+            fill_net_pnl = Decimal(str(reconciliation.get("net_realized_pnl_usd") or "0"))
+            pnl_difference = account_total_pnl - fill_net_pnl
+            reconciliation["account_total_pnl_vs_base_usd"] = str(
+                account_total_pnl.quantize(Decimal("0.00000001"))
+            )
+            reconciliation["account_vs_fill_net_pnl_difference_usd"] = str(
+                pnl_difference.quantize(Decimal("0.00000001"))
+            )
+            if abs(pnl_difference) > Decimal("1.00"):
+                reconciliation["discrepancies"].append({
+                    "type": "account_equity_vs_fill_net_pnl_mismatch",
+                    "account_total_pnl_usd": str(account_total_pnl),
+                    "fill_net_realized_pnl_usd": str(fill_net_pnl),
+                    "difference_usd": str(pnl_difference),
+                })
+                reconciliation["reconciled"] = False
+        except (InvalidOperation, TypeError, ValueError, OverflowError):
             reconciliation["discrepancies"].append({
                 "type": "portfolio_history_equity_unavailable",
             })
@@ -624,8 +667,13 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "activity_fetch_errors": activities["errors"],
         "portfolio_history": portfolio_history_summary,
         "portfolio_history_error": portfolio_history_error,
-        "portfolio_history_equity_difference_usd": reconciliation.get(
-            "portfolio_history_equity_difference_usd"
+        "current_vs_last_history_equity_change_usd": reconciliation.get(
+            "current_vs_last_history_equity_change_usd"
+        ),
+        "portfolio_history_stale": reconciliation.get("portfolio_history_stale"),
+        "account_total_pnl_vs_base_usd": reconciliation.get("account_total_pnl_vs_base_usd"),
+        "account_vs_fill_net_pnl_difference_usd": reconciliation.get(
+            "account_vs_fill_net_pnl_difference_usd"
         ),
         "checked_at": snapshot["synced_at"],
     }
