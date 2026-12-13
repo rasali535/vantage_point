@@ -80,6 +80,44 @@ class RalionMariClientTests(unittest.IsolatedAsyncioTestCase):
                 deterministic_proposal={}, performance={},
             )
 
+    async def test_monthly_request_quota_error_opens_until_next_utc_month(self):
+        import httpx
+        from agents.ralion_mari_client import RalionMariHTTPError
+
+        client = RalionMariClient()
+        client.url = "https://example.test/intelligence"
+        client.api_key = "test-secret"
+        client.min_request_interval_seconds = 0
+
+        class FakeAsyncClient:
+            calls = 0
+            def __init__(self, timeout): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def post(self, *args, **kwargs):
+                type(self).calls += 1
+                request = httpx.Request("POST", "https://example.test/intelligence")
+                return httpx.Response(
+                    429, json={"code": "MARI_API_REQUEST_LIMIT_REACHED"},
+                    request=request,
+                )
+
+        with patch("agents.ralion_mari_client.httpx.AsyncClient", FakeAsyncClient):
+            with self.assertRaises(RalionMariHTTPError) as first:
+                await client.analyse(
+                    pair="BTC/USD", ticker={}, market={}, technical={}, risk={},
+                    deterministic_proposal={}, performance={},
+                )
+            with self.assertRaises(RalionMariHTTPError) as second:
+                await client.analyse(
+                    pair="ETH/USD", ticker={}, market={}, technical={}, risk={},
+                    deterministic_proposal={}, performance={},
+                )
+        self.assertEqual(first.exception.error_code, "MARI_API_REQUEST_LIMIT_REACHED")
+        self.assertEqual(second.exception.error_code, "MARI_API_REQUEST_LIMIT_REACHED")
+        self.assertGreater(first.exception.retry_after_seconds, 0)
+        self.assertEqual(FakeAsyncClient.calls, 1)
+
     async def test_client_paces_requests_and_obeys_retry_after(self):
         import httpx
         from agents.ralion_mari_client import RalionMariHTTPError

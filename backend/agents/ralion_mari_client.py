@@ -5,6 +5,7 @@ it must never be parsed into or applied to a trade action or risk parameter.
 """
 import asyncio
 import os
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -17,9 +18,13 @@ class RalionMariNotConfigured(RuntimeError):
 
 
 class RalionMariHTTPError(RuntimeError):
-    def __init__(self, status_code: int, retry_after_seconds: float | None = None):
+    def __init__(
+        self, status_code: int, retry_after_seconds: float | None = None,
+        error_code: str | None = None,
+    ):
         self.status_code = int(status_code)
         self.retry_after_seconds = retry_after_seconds
+        self.error_code = error_code
         super().__init__(f"Ralion Mari returned HTTP {self.status_code}.")
 
 
@@ -40,6 +45,8 @@ class RalionMariClient:
         self._request_lock = asyncio.Lock()
         self._last_request_at = 0.0
         self._cooldown_until = 0.0
+        self._quota_exhausted_code: str | None = None
+        self._quota_reset_at: datetime | None = None
 
     @property
     def configured(self) -> bool:
@@ -68,6 +75,17 @@ class RalionMariClient:
         )
         payload = {"query": prompt, "responseFormat": "json"}
         async with self._request_lock:
+            now_utc = datetime.now(timezone.utc)
+            if self._quota_exhausted_code and self._quota_reset_at:
+                if now_utc < self._quota_reset_at:
+                    remaining = max(1.0, (self._quota_reset_at - now_utc).total_seconds())
+                    raise RalionMariHTTPError(
+                        429, retry_after_seconds=remaining,
+                        error_code=self._quota_exhausted_code,
+                    )
+                self._quota_exhausted_code = None
+                self._quota_reset_at = None
+
             loop = asyncio.get_running_loop()
             now = loop.time()
             next_allowed = max(
@@ -92,17 +110,47 @@ class RalionMariClient:
                     response.raise_for_status()
                 except httpx.HTTPStatusError as exc:
                     retry_after = None
+                    error_code = None
                     if response.status_code == 429:
                         try:
-                            retry_after = max(1.0, float(response.headers.get("Retry-After", "60")))
-                        except (TypeError, ValueError):
-                            retry_after = 60.0
-                        self._cooldown_until = max(
-                            self._cooldown_until, loop.time() + retry_after
-                        )
-                    # Preserve only status and retry delay; never log response bodies or credentials.
+                            error_payload = response.json()
+                            candidate_code = str(error_payload.get("code") or "")
+                            if candidate_code in {
+                                "MARI_API_RATE_LIMITED",
+                                "MARI_API_REQUEST_LIMIT_REACHED",
+                                "MARI_API_CREDIT_LIMIT_REACHED",
+                            }:
+                                error_code = candidate_code
+                        except (ValueError, AttributeError, TypeError):
+                            error_code = None
+
+                        if error_code in {
+                            "MARI_API_REQUEST_LIMIT_REACHED",
+                            "MARI_API_CREDIT_LIMIT_REACHED",
+                        }:
+                            now_utc = datetime.now(timezone.utc)
+                            self._quota_reset_at = (
+                                now_utc.replace(day=28) + timedelta(days=4)
+                            ).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+                            self._quota_exhausted_code = error_code
+                            retry_after = max(
+                                1.0, (self._quota_reset_at - now_utc).total_seconds()
+                            )
+                        else:
+                            try:
+                                retry_after = max(
+                                    1.0, float(response.headers.get("Retry-After", "60"))
+                                )
+                            except (TypeError, ValueError):
+                                retry_after = 60.0
+                            self._cooldown_until = max(
+                                self._cooldown_until, loop.time() + retry_after
+                            )
+                    # Preserve only an allowlisted error code and retry delay; never log bodies or credentials.
                     raise RalionMariHTTPError(
-                        response.status_code, retry_after_seconds=retry_after
+                        response.status_code,
+                        retry_after_seconds=retry_after,
+                        error_code=error_code,
                     ) from exc
                 data = response.json()
 
