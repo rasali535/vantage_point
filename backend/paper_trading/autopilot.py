@@ -680,6 +680,9 @@ async def run_autopilot_cycle(db=None) -> dict:
     state = await db.paper_runtime.find_one({"_id": "autopilot"})
     if not state or state.get("enabled") is not True:
         return {"status": "stopped"}
+    # The worker remains enabled for reconciliation and protective monitoring.
+    # New entries require an explicit operator-controlled runtime opt-in.
+    new_entries_enabled = state.get("new_entries_enabled") is True
 
     account = await _get_account(db)
     account, held_prices, protective_exits = await _mark_and_protect_positions(db, account)
@@ -921,6 +924,14 @@ async def run_autopilot_cycle(db=None) -> dict:
         candidates.sort(key=lambda item: item[0], reverse=True)
         for _, pair, ticker, candles_15m, candles_1h in candidates:
             try:
+                if not new_entries_enabled and pair not in ALLOWED_PAIRS:
+                    results.append({
+                        "pair": pair,
+                        "decision": "PAUSED",
+                        "reason": "New paper entries are paused for controlled recovery; existing positions remain under protection.",
+                        "timeframe": "15m+1h",
+                    })
+                    continue
                 if pair in ALLOWED_PAIRS:
                     results.append(await execute_alpaca_momentum_signal(
                         db, pair, ticker, candles_15m, candles_1h
@@ -961,6 +972,7 @@ async def run_autopilot_cycle(db=None) -> dict:
         "timestamp": _utcnow().isoformat(),
         "strategy": "15m_1h_momentum",
         "timeframes": ["15m", "1h"],
+        "new_entries_enabled": new_entries_enabled,
         "pairs_considered": len(pairs),
         "pairs_checked": len(results),
         "market_data_pairs_checked": market_data_pairs_checked,
