@@ -169,9 +169,12 @@ def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
         "orders_examined": len(orders),
         "positions_examined": len(positions),
         "items": rows,
-        "gross_realized_pnl_usd": str(sum(realized_by_pair.values(), Decimal("0"))),
+        "gross_realized_pnl_usd": str(
+            sum(realized_by_pair.values(), Decimal("0")).quantize(Decimal("0.00000001"))
+        ),
         "gross_realized_pnl_by_pair": {
-            pair: str(value) for pair, value in realized_by_pair.items()
+            pair: str(value.quantize(Decimal("0.00000001")))
+            for pair, value in realized_by_pair.items()
         },
         "gross_realized_pnl_complete": pnl_complete,
         "discrepancies": discrepancies,
