@@ -120,13 +120,31 @@ class AlpacaPaperExecutionClient:
         return result
 
     async def get_orders(self) -> list:
-        result = await self._request(
-            "GET", "/v2/orders",
-            params={"status": "all", "limit": 100, "direction": "desc"},
-        )
-        if not isinstance(result, list):
-            raise AlpacaExecutionError("Alpaca orders response was invalid.")
-        return result
+        """Fetch the complete available order history, including partial/cancelled fills.
+
+        Alpaca returns orders newest-first. Use the last order ID as the next
+        page token and fail closed if pagination becomes ambiguous.
+        """
+        orders: list[dict] = []
+        page_token: str | None = None
+        seen_tokens: set[str] = set()
+        page_size = 500
+        for _ in range(20):
+            params = {"status": "all", "limit": page_size, "direction": "desc"}
+            if page_token:
+                params["page_token"] = page_token
+            page = await self._request("GET", "/v2/orders", params=params)
+            if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+                raise AlpacaExecutionError("Alpaca orders response was invalid.")
+            orders.extend(page)
+            if len(page) < page_size:
+                return orders
+            next_token = str(page[-1].get("id") or "")
+            if not next_token or next_token in seen_tokens:
+                raise AlpacaExecutionError("Alpaca order history pagination repeated or omitted its cursor.")
+            seen_tokens.add(next_token)
+            page_token = next_token
+        raise AlpacaExecutionError("Alpaca order history exceeded the pagination safety limit.")
 
     async def _get_account(self) -> dict:
         account = await self._request("GET", "/v2/account")
