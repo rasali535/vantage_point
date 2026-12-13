@@ -16,7 +16,7 @@ Pull request: #107
 5. **Protective exit telemetry was insufficient.** Trailing-stop decisions did not log enough trigger context to diagnose rapid exits. The recovery uses the Alpaca quote provider for Alpaca positions and records the trigger inputs; the momentum/trailing-stop strategy itself is not changed.
 6. **Candle validation checked completion and minimum count, but not freshness or ordering.** The Alpaca H1 endpoint could return fewer than 50 candles even when M15 history was available.
 7. **XAU/USD had no provider fallback.** The router used Exness only, even though a read-only Twelve Data adapter already exists for XAU/USD.
-8. **Mari failure records omitted HTTP status codes.** Repeated HTTP errors could not be separated into authentication, authorization, route, or server failures without exposing response bodies.
+8. **Mari requests were sent in a burst and failure records omitted HTTP status codes.** The live recovery deployment exposed HTTP 429 responses across all five market requests. The cause is rate limiting, not an authentication or route failure.
 
 ## Changes in PR #107
 
@@ -34,6 +34,7 @@ Pull request: #107
 - Adds a read-only Twelve Data fallback for XAU/USD only; crypto remains Alpaca-only.
 - Uses Alpaca market quotes for Alpaca protective exit decisions and logs the stop trigger inputs.
 - Records Mari HTTP status codes without response bodies or secrets.
+- Serializes Mari advisory requests, spaces calls by a configurable interval, and honors HTTP 429 `Retry-After` cooldowns so one scan does not burst five requests at once.
 
 ## Production runtime action already taken
 
