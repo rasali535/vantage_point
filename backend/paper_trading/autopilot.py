@@ -18,7 +18,7 @@ from agents.contracts import PortfolioRiskSnapshot, TradeAction
 from markets.providers.routed_paper import RoutedPaperMarketData
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
-from paper_trading.candles import completed_candles
+from paper_trading.candles import completed_candles, validate_candle_freshness
 from paper_trading.alpaca_execution import ALLOWED_PAIRS
 from paper_trading.alpaca_autopilot import (
     execute_alpaca_momentum_signal, manage_alpaca_protective_exits,
@@ -776,12 +776,24 @@ async def run_autopilot_cycle(db=None) -> dict:
                         m15_error = ("M15", "InsufficientCompletedCandles",
                                      "Fewer than 50 completed M15 candles are available.")
                         candles_15m = None
+                    else:
+                        try:
+                            validate_candle_freshness(candles_15m, 15)
+                        except ValueError as exc:
+                            m15_error = ("M15", "InvalidOrStaleCandles", str(exc))
+                            candles_15m = None
                 if candles_1h is not None:
                     candles_1h = completed_candles(candles_1h, 60)
                     if len(candles_1h) < 50:
                         h1_error = ("H1", "InsufficientCompletedCandles",
                                     "Fewer than 50 completed H1 candles are available.")
                         candles_1h = None
+                    else:
+                        try:
+                            validate_candle_freshness(candles_1h, 60)
+                        except ValueError as exc:
+                            h1_error = ("H1", "InvalidOrStaleCandles", str(exc))
+                            candles_1h = None
                 errors = [error for error in (ticker_error, m15_error, h1_error) if error]
                 return pair, ticker, candles_15m, candles_1h, errors
 
