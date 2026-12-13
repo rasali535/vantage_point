@@ -215,6 +215,12 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
                     "manual_review_required": reconciliation_status == "orphaned",
                 }},
             )
+            if reconciliation_status == "orphaned":
+                reconciliation["discrepancies"].append({
+                    "type": "orphaned_protection_control",
+                    "pair": pair,
+                })
+                reconciliation["reconciled"] = False
         elif pair in broker_position_pairs:
             reconciliation["discrepancies"].append({
                 "type": "missing_protection_control",
