@@ -100,6 +100,16 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
         self.assertTrue(report["gross_realized_pnl_complete"])
         self.assertFalse(report["reconciled"])
 
+    def test_unsupported_broker_position_is_flagged(self):
+        report = build_fill_position_reconciliation(
+            [{"symbol": "DOGE/USD", "qty": "10", "side": "long"}], []
+        )
+        self.assertFalse(report["reconciled"])
+        self.assertTrue(any(
+            item["type"] == "unsupported_broker_position"
+            for item in report["discrepancies"]
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()
