@@ -119,6 +119,16 @@ class AlpacaPaperExecutionClient:
             raise AlpacaExecutionError("Alpaca positions response was invalid.")
         return result
 
+    async def get_open_orders(self) -> list:
+        """Fetch only active orders for the 10-second protective monitor."""
+        result = await self._request(
+            "GET", "/v2/orders",
+            params={"status": "open", "limit": 500, "direction": "desc"},
+        )
+        if not isinstance(result, list) or any(not isinstance(item, dict) for item in result):
+            raise AlpacaExecutionError("Alpaca open-orders response was invalid.")
+        return result
+
     async def get_orders(self) -> list:
         """Fetch the complete available order history, including partial/cancelled fills.
 
