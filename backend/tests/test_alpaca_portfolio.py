@@ -86,6 +86,20 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
             for item in report["discrepancies"]
         ))
 
+    def test_fill_reconciliation_calculates_weighted_average_gross_realized_pnl(self):
+        orders = [
+            {"id": "b1", "symbol": "BTC/USD", "side": "buy", "filled_qty": "2",
+             "filled_avg_price": "100", "filled_at": "2026-12-01T10:00:00Z"},
+            {"id": "b2", "symbol": "BTC/USD", "side": "buy", "filled_qty": "1",
+             "filled_avg_price": "110", "filled_at": "2026-12-01T11:00:00Z"},
+            {"id": "s1", "symbol": "BTC/USD", "side": "sell", "filled_qty": "1.5",
+             "filled_avg_price": "120", "filled_at": "2026-12-01T12:00:00Z"},
+        ]
+        report = build_fill_position_reconciliation([], orders)
+        self.assertEqual(report["gross_realized_pnl_usd"], "25.0")
+        self.assertTrue(report["gross_realized_pnl_complete"])
+        self.assertFalse(report["reconciled"])
+
 
 if __name__ == "__main__":
     unittest.main()
