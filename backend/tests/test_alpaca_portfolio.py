@@ -104,7 +104,10 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
         ]
         report = build_fill_position_reconciliation([], orders)
         self.assertEqual(Decimal(report["gross_realized_pnl_usd"]), Decimal("25.0"))
-        self.assertTrue(report["gross_realized_pnl_complete"])
+        self.assertFalse(report["gross_realized_pnl_complete"])
+        self.assertFalse(report["net_realized_pnl_complete"])
+        self.assertTrue(report["fill_cashflow_pnl_complete"])
+        self.assertEqual(report["unmatched_residual_cost_basis_usd"], "155.00000000")
         self.assertFalse(report["reconciled"])
 
     def test_unsupported_broker_position_is_flagged(self):
@@ -142,8 +145,45 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
         self.assertEqual(btc["gross_filled_quantity"], "1")
         self.assertEqual(btc["base_asset_fee_quantity"], "-0.0025")
         self.assertEqual(btc["net_filled_quantity"], "0.9975")
+        self.assertEqual(report["base_asset_fee_value_usd"], "0.25000000")
+        self.assertEqual(report["usd_fee_value_usd"], "0E-8")
         self.assertEqual(report["total_fees_usd"], "0.25000000")
+        self.assertEqual(report["fill_cashflow_pnl_usd"], "-100.00000000")
         self.assertTrue(report["fee_data_complete"])
+        self.assertTrue(report["net_realized_pnl_complete"])
+        self.assertTrue(report["reconciled"])
+
+    def test_base_asset_fee_is_not_subtracted_twice_from_fill_cashflow_pnl(self):
+        positions = []
+        orders = [
+            {"symbol": "BTC/USD", "side": "buy", "status": "filled",
+             "filled_qty": "1", "filled_avg_price": "100"},
+            {"symbol": "BTC/USD", "side": "sell", "status": "filled",
+             "filled_qty": "0.9975", "filled_avg_price": "110"},
+        ]
+        activities = {
+            "fills": [
+                {"symbol": "BTCUSD", "side": "buy", "qty": "1", "price": "100",
+                 "transaction_time": "2026-12-10T10:00:00Z"},
+                {"symbol": "BTCUSD", "side": "sell", "qty": "0.9975", "price": "110",
+                 "transaction_time": "2026-12-10T11:00:00Z"},
+            ],
+            "crypto_fees": [{
+                "symbol": "BTCUSD", "qty": "-0.0025", "price": "100",
+                "description": "Coin Pair Transaction Fee (Non USD)",
+            }],
+            "fees": [],
+            "errors": {},
+        }
+
+        report = build_fill_position_reconciliation(positions, orders, activities)
+
+        self.assertEqual(report["base_asset_fee_value_usd"], "0.25000000")
+        self.assertEqual(report["usd_fee_value_usd"], "0E-8")
+        self.assertEqual(report["fill_cashflow_gross_pnl_usd"], "9.72500000")
+        self.assertEqual(report["fill_cashflow_pnl_usd"], "9.72500000")
+        self.assertEqual(report["net_realized_pnl_usd"], "9.72500000")
+        self.assertTrue(report["net_realized_pnl_complete"])
         self.assertTrue(report["reconciled"])
 
     def test_portfolio_history_summary_reports_latest_equity_pnl_and_cashflows(self):
@@ -235,6 +275,9 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
         self.assertEqual(report["gross_realized_pnl_usd"], "10.00000000")
         self.assertEqual(report["total_fees_usd"], "0.37500000")
         self.assertEqual(report["net_realized_pnl_usd"], "9.62500000")
+        self.assertEqual(report["usd_fee_value_usd"], "0.37500000")
+        self.assertEqual(report["base_asset_fee_value_usd"], "0E-8")
+        self.assertEqual(report["fill_cashflow_pnl_usd"], "9.62500000")
         self.assertTrue(report["net_realized_pnl_complete"])
         self.assertTrue(report["reconciled"])
 
