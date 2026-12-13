@@ -42,6 +42,62 @@ def _pick(source: dict, fields: tuple[str, ...]) -> dict:
     return {key: source.get(key) for key in fields if key in source}
 
 
+def summarize_portfolio_history(history: dict | None) -> dict:
+    """Extract broker-authoritative account equity, P&L and cash-flow totals."""
+    history = history if isinstance(history, dict) else {}
+
+    def last_decimal(key: str):
+        values = history.get(key)
+        if not isinstance(values, list) or not values:
+            return None
+        try:
+            value = Decimal(str(values[-1]))
+            return str(value) if value.is_finite() else None
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+
+    timestamps = history.get("timestamp")
+    latest_timestamp = None
+    if isinstance(timestamps, list) and timestamps:
+        try:
+            latest_timestamp = datetime.fromtimestamp(
+                float(timestamps[-1]), tz=timezone.utc
+            ).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            latest_timestamp = None
+
+    cashflow_by_type = {}
+    cashflow = history.get("cashflow")
+    if isinstance(cashflow, dict):
+        for activity_type, values in cashflow.items():
+            if not isinstance(values, list):
+                continue
+            total = Decimal("0")
+            for value in values:
+                try:
+                    amount = Decimal(str(value or "0"))
+                    if amount.is_finite():
+                        total += amount
+                except (InvalidOperation, TypeError, ValueError):
+                    continue
+            cashflow_by_type[str(activity_type)] = str(total.quantize(Decimal("0.00000001")))
+
+    net_cashflow = sum(
+        (Decimal(value) for value in cashflow_by_type.values()), Decimal("0")
+    )
+    return {
+        "base_value": str(history.get("base_value")) if history.get("base_value") is not None else None,
+        "latest_equity": last_decimal("equity"),
+        "latest_profit_loss": last_decimal("profit_loss"),
+        "latest_profit_loss_pct": last_decimal("profit_loss_pct"),
+        "latest_timestamp": latest_timestamp,
+        "timeframe": history.get("timeframe"),
+        "history_points": len(history.get("equity") or []),
+        "cashflow_by_type": cashflow_by_type,
+        "net_cashflow_usd": str(net_cashflow.quantize(Decimal("0.00000001"))),
+    }
+
+
 def build_fill_position_reconciliation(
     positions: list, orders: list, activities: dict | None = None
 ) -> dict:
@@ -73,6 +129,8 @@ def build_fill_position_reconciliation(
     fill_activities = (activities or {}).get("fills") if activities is not None else None
     crypto_fees = (activities or {}).get("crypto_fees", []) if activities is not None else []
     usd_fees = (activities or {}).get("fees", []) if activities is not None else []
+    transfers = (activities or {}).get("transfers", []) if activities is not None else []
+    miscellaneous = (activities or {}).get("miscellaneous", []) if activities is not None else []
     use_activity_fills = fill_activities is not None and "FILL" not in activity_errors
     if "FILL" in activity_errors:
         discrepancies.append({
@@ -163,7 +221,7 @@ def build_fill_position_reconciliation(
         fee_data_complete = not any(
             fee_type in activity_errors for fee_type in ("CFEE", "FEE")
         )
-    for fee_type in ("CFEE", "FEE"):
+    for fee_type in ("CFEE", "FEE", "TRANS", "MISC"):
         if fee_type in activity_errors:
             fee_data_complete = False
             discrepancies.append({
@@ -298,6 +356,32 @@ def build_fill_position_reconciliation(
                 "quantity_difference": str(difference),
             })
 
+    non_trade_cashflow_by_type = {}
+    non_trade_asset_activities = []
+    for activity in transfers + miscellaneous:
+        if not isinstance(activity, dict):
+            continue
+        activity_type = str(activity.get("activity_type") or "OTHER")
+        try:
+            net_amount = Decimal(str(activity.get("net_amount") or "0"))
+            non_trade_cashflow_by_type[activity_type] = (
+                non_trade_cashflow_by_type.get(activity_type, Decimal("0")) + net_amount
+            )
+        except (InvalidOperation, TypeError, ValueError):
+            discrepancies.append({"type": "invalid_non_trade_cashflow", "activity_type": activity_type})
+        if activity.get("symbol") and activity.get("qty") not in (None, "", "0", 0):
+            non_trade_asset_activities.append({
+                "activity_type": activity_type,
+                "symbol": str(activity.get("symbol")),
+                "qty": str(activity.get("qty")),
+                "description": str(activity.get("description") or ""),
+            })
+    if non_trade_asset_activities:
+        discrepancies.append({
+            "type": "non_trade_asset_activity_requires_review",
+            "count": len(non_trade_asset_activities),
+        })
+
     gross_realized = sum(realized_by_pair.values(), Decimal("0"))
     net_realized = gross_realized - total_fees_usd
     fee_activity_count = len(crypto_fees) + len(usd_fees)
@@ -309,6 +393,16 @@ def build_fill_position_reconciliation(
         "crypto_fee_activity_count": len(crypto_fees),
         "usd_fee_activity_count": len(usd_fees),
         "fee_activity_count": fee_activity_count,
+        "transfer_activity_count": len(transfers),
+        "misc_activity_count": len(miscellaneous),
+        "non_trade_cashflow_by_type": {
+            key: str(value.quantize(Decimal("0.00000001")))
+            for key, value in non_trade_cashflow_by_type.items()
+        },
+        "non_trade_cashflow_usd": str(
+            sum(non_trade_cashflow_by_type.values(), Decimal("0")).quantize(Decimal("0.00000001"))
+        ),
+        "non_trade_asset_activities": non_trade_asset_activities,
         "crypto_fee_base_quantity_by_pair": {
             pair: str(value) for pair, value in crypto_fee_base_quantity.items()
         },
