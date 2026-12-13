@@ -18,6 +18,7 @@ Pull request: #107
 7. **XAU/USD had no provider fallback.** The router used Exness only, even though a read-only Twelve Data adapter already exists for XAU/USD.
 8. **Mari's API key exhausted its monthly request quota.** The connected Ralion Supabase records show 1,003 monthly requests against a 1,000-request limit, with 591 of 1,000 credits used. The Ralion endpoint maps `MARI_API_REQUEST_LIMIT_REACHED` to HTTP 429. This is not a burst-rate or authentication failure. A separate active `MARI AI` key is unused and has the required scopes, but switching keys requires operator approval; its 1,000-request limit would also be exhausted quickly at the current five-markets-per-15-minute cadence.
 9. **The account-history sync exposed a Python local-import scoping bug.** A redundant `from decimal import Decimal` inside the sync function shadowed the module import, causing `UnboundLocalError` when the new history reconciliation referenced `Decimal` earlier in the function.
+10. **Protective state was carried across separate trades.** New-entry updates replaced stop/target and entry IDs but did not clear the prior trade's `trailing_stop`, `high_water_mark`, `profit_lock_armed_at` or partial-take-profit IDs. The protective manager then reused an old trail that could sit above the new entry and trigger an immediate exit.
 
 ## Changes in PR #107
 
@@ -40,6 +41,7 @@ Pull request: #107
 - Serializes Mari advisory requests, spaces calls, honors HTTP 429 `Retry-After`, and opens a circuit breaker until the next UTC month when the API key's monthly request or credit quota is exhausted.
 - Adds broker portfolio-history and TRANS/MISC activity capture to investigate account equity, cash-flow and non-trade asset movements.
 - Removes the local `Decimal` import that shadowed the module import; adds traceback diagnostics and a sync regression test.
+- Resets high-water mark, last mark, trailing stop, profit-lock timestamp and partial-take-profit state on every new entry; adds regression coverage.
 
 ## Production runtime action already taken
 
@@ -59,6 +61,7 @@ PR #107 is deployed. The entry pause is enforced by the production worker; posit
 - Broker-reported open positions and exposure: zero.
 - No new orders were submitted during recovery.
 - The fee-aware FILL/CFEE reconciliation cleared XRP's residual quantity.
+- BTC and ETH's short-duration exits were traced to stale protective state carried into subsequent trades; PR #118 resets that state for future entries.
 - BTC still has an unexplained net quantity of approximately 0.005378033; ETH approximately 0.323428884.
 - Three stale protective-control records remain preserved and flagged for manual review.
 - Gross realized P&L from fills: approximately -$855.64.
@@ -69,7 +72,7 @@ PR #107 is deployed. The entry pause is enforced by the production worker; posit
 
 ## Validation and release gates
 
-PR #107, #113, #114, #115 and #116 have passed their CI checks and were deployed. PR #117 contains the Decimal scoping fix, traceback diagnostics and sync regression test; it must pass CI and deploy before the next reconciliation result is trusted.
+PR #107, #113, #114, #115, #116 and #117 have passed CI and were deployed. PR #118 contains the new-entry protection-state reset and regression test; it must pass CI and deploy before any future paper entries are considered.
 
 PR #107 adds tests for:
 - Explicit opt-in entry permission.
