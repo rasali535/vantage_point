@@ -363,6 +363,17 @@ async def execute_alpaca_momentum_signal(
 
     if signal.action != TradeAction.BUY:
         return {"pair": pair, "decision": "HOLD", "reason": signal.rationale, "timeframe": "15m+1h"}
+
+    # This check is deliberately after the existing-position exit path above:
+    # recovery mode blocks new BUYs without disabling SELL/protective management.
+    runtime_state = await db.paper_runtime.find_one({"_id": "autopilot"}) or {}
+    if runtime_state.get("new_entries_enabled") is not True:
+        return {
+            "pair": pair, "decision": "PAUSED",
+            "reason": "New Alpaca paper entries are paused for controlled recovery; existing positions remain eligible for exits.",
+            "timeframe": "15m+1h",
+        }
+
     last_exit = await db.alpaca_paper_ledger.find_one(
         {"pair": pair, "side": "SELL", "status": "filled"},
         sort=[("timestamp", -1)],
