@@ -40,10 +40,39 @@ class RoutedPaperMarketData:
 
     async def _xau_with_readonly_fallback(self, method: str, *args, **kwargs):
         try:
-            return await getattr(self._exness, method)(*args, **kwargs)
-        except Exception as primary_error:
+            result = await getattr(self._exness, method)(*args, **kwargs)
+            if method == "get_ticker":
+                from datetime import datetime, timezone
+                from paper_trading.candles import _timestamp_seconds
+                stamp = _timestamp_seconds(result.get("timestamp")) if isinstance(result, dict) else None
+                age = datetime.now(timezone.utc).timestamp() - stamp if stamp is not None else None
+                if age is None or age > 1800 or age < -5:
+                    raise ValueError("Exness XAU quote is missing, stale, or future-dated.")
+            elif method == "get_ohlc":
+                from paper_trading.candles import completed_candles, validate_candle_freshness
+                interval = int(kwargs.get("interval", 15))
+                completed = completed_candles(result, interval)
+                if len(completed) < 50:
+                    raise ValueError("Exness XAU history has fewer than 50 completed candles.")
+                validate_candle_freshness(completed, interval)
+            return result
+        except Exception:
             try:
                 result = await getattr(self._twelve_data_provider(), method)(*args, **kwargs)
+                if method == "get_ticker":
+                    from datetime import datetime, timezone
+                    from paper_trading.candles import _timestamp_seconds
+                    stamp = _timestamp_seconds(result.get("timestamp")) if isinstance(result, dict) else None
+                    age = datetime.now(timezone.utc).timestamp() - stamp if stamp is not None else None
+                    if age is None or age > 1800 or age < -5:
+                        raise ValueError("Twelve Data XAU fallback quote is stale or future-dated.")
+                elif method == "get_ohlc":
+                    from paper_trading.candles import completed_candles, validate_candle_freshness
+                    interval = int(kwargs.get("interval", 15))
+                    completed = completed_candles(result, interval)
+                    if len(completed) < 50:
+                        raise ValueError("Twelve Data XAU fallback has fewer than 50 completed candles.")
+                    validate_candle_freshness(completed, interval)
                 if method == "get_ticker" and isinstance(result, dict):
                     result = {
                         **result,
