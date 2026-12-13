@@ -116,6 +116,14 @@ class AlpacaMarketData:
             raise AlpacaMarketDataError(f"Alpaca returned an invalid bid/ask for {normalized}.")
         last = (bid + ask) / 2
         timestamp = _utc_timestamp(quote.get("t") or quote.get("timestamp"))
+        if timestamp is None:
+            raise AlpacaMarketDataError(f"Alpaca returned a quote without a timestamp for {normalized}.")
+        observed_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        quote_age = (datetime.now(timezone.utc) - observed_at).total_seconds()
+        if quote_age > 60 or quote_age < -5:
+            raise AlpacaMarketDataError(
+                f"Alpaca returned a stale or future-dated quote for {normalized}."
+            )
         return {
             "pair": normalized, "bid": bid, "ask": ask, "last": last,
             "high_24h": last, "low_24h": last, "volume_24h": 0.0,
