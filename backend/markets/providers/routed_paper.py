@@ -19,14 +19,43 @@ GOLD_PAIR = "XAU/USD"
 class RoutedPaperMarketData:
     """Route the sole Exness instrument and Alpaca-supported instruments."""
 
-    def __init__(self, *, exness: Any | None = None, alpaca: Any | None = None) -> None:
+    def __init__(
+        self, *, exness: Any | None = None, alpaca: Any | None = None,
+        twelve_data: Any | None = None,
+    ) -> None:
         self._exness = exness or ExnessPaperMarketData()
         self._alpaca = alpaca
+        self._twelve_data = twelve_data
 
     def _alpaca_provider(self):
         if self._alpaca is None:
             self._alpaca = AlpacaMarketData()
         return self._alpaca
+
+    def _twelve_data_provider(self):
+        if self._twelve_data is None:
+            from markets.providers.twelve_data import TwelveDataPaperMarketData
+            self._twelve_data = TwelveDataPaperMarketData()
+        return self._twelve_data
+
+    async def _xau_with_readonly_fallback(self, method: str, *args, **kwargs):
+        try:
+            return await getattr(self._exness, method)(*args, **kwargs)
+        except Exception as primary_error:
+            try:
+                result = await getattr(self._twelve_data_provider(), method)(*args, **kwargs)
+                if method == "get_ticker" and isinstance(result, dict):
+                    result = {
+                        **result,
+                        "source": "twelve_data_fallback",
+                        "fallback_from": "exness",
+                        "execution_enabled": False,
+                    }
+                return result
+            except Exception as fallback_error:
+                raise AlpacaMarketDataError(
+                    "XAU/USD market data unavailable from Exness and the Twelve Data read-only fallback."
+                ) from fallback_error
 
     def provider_for(self, pair: str):
         normalized = str(pair).strip().upper()
@@ -63,7 +92,11 @@ class RoutedPaperMarketData:
         return base in equity_symbols
 
     async def get_ticker(self, pair: str) -> dict[str, Any]:
+        if str(pair).strip().upper() == GOLD_PAIR:
+            return await self._xau_with_readonly_fallback("get_ticker", pair)
         return await self.provider_for(pair).get_ticker(pair)
 
     async def get_ohlc(self, pair: str, interval: int = 15) -> list[dict[str, Any]]:
+        if str(pair).strip().upper() == GOLD_PAIR:
+            return await self._xau_with_readonly_fallback("get_ohlc", pair, interval=interval)
         return await self.provider_for(pair).get_ohlc(pair, interval=interval)
