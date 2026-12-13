@@ -708,7 +708,7 @@ async def run_autopilot_cycle(db=None) -> dict:
                 "status": "failed", "reconciled": False,
                 "error_type": type(exc).__name__,
             }
-            logger.error(
+            logger.exception(
                 "alpaca_cycle_reconciliation_failed error_type=%s",
                 type(exc).__name__,
             )
