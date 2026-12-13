@@ -166,6 +166,40 @@ class AlpacaPaperExecutionClient:
             page_token = next_token
         raise AlpacaExecutionError("Alpaca order history exceeded the pagination safety limit.")
 
+    async def get_account_activities(self, activity_type: str) -> list:
+        """Fetch full paper-account activity history for fills and fee reconciliation."""
+        activity_type = str(activity_type or "").upper()
+        if activity_type not in {"FILL", "CFEE", "FEE"}:
+            raise AlpacaExecutionError("Unsupported Alpaca account activity type.")
+        activities: list[dict] = []
+        page_token: str | None = None
+        seen_tokens: set[str] = set()
+        page_size = 100
+        for _ in range(50):
+            params = {"page_size": page_size, "direction": "asc"}
+            if page_token:
+                params["page_token"] = page_token
+            page = await self._request(
+                "GET", f"/v2/account/activities/{activity_type}", params=params
+            )
+            if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+                raise AlpacaExecutionError(
+                    f"Alpaca {activity_type} activity response was invalid."
+                )
+            activities.extend(page)
+            if len(page) < page_size:
+                return activities
+            next_token = str(page[-1].get("id") or "")
+            if not next_token or next_token in seen_tokens:
+                raise AlpacaExecutionError(
+                    f"Alpaca {activity_type} activity pagination repeated or omitted its cursor."
+                )
+            seen_tokens.add(next_token)
+            page_token = next_token
+        raise AlpacaExecutionError(
+            f"Alpaca {activity_type} activity history exceeded the pagination safety limit."
+        )
+
     async def _get_account(self) -> dict:
         account = await self._request("GET", "/v2/account")
         if not isinstance(account, dict):
