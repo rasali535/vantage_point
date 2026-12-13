@@ -162,6 +162,38 @@ def _protection_levels(entry: Decimal, control: dict) -> tuple[Decimal, Decimal,
     return entry - risk_distance, entry + (risk_distance * D("2")), risk_distance
 
 
+def _new_position_control_fields(
+    *, pair: str, stop: Decimal, target: Decimal,
+    stop_distance: Decimal, target_distance: Decimal, entry: Decimal,
+    client_id: str, order_id: str | None, now: str,
+) -> dict:
+    """Create clean protection state for a new trade; never inherit a prior trade's trail."""
+    return {
+        "pair": pair,
+        "stop_loss": str(stop),
+        "take_profit": str(target),
+        "stop_distance": str(stop_distance),
+        "target_distance": str(target_distance),
+        "reference_entry_price": str(entry),
+        "entry_client_order_id": client_id,
+        "entry_order_id": order_id,
+        "updated_at": now,
+        "timeframe": "15m+1h",
+        "high_water_mark": str(entry),
+        "last_mark": str(entry),
+        "last_checked_at": now,
+        "protection_rebased_at": now,
+        "trailing_stop": None,
+        "profit_lock_armed_at": None,
+        "partial_take_profit_order_id": None,
+        "partial_take_profit_client_order_id": None,
+        "partial_take_profit_status": None,
+        "partial_take_profit_submitted_at": None,
+        "partial_take_profit_qty": None,
+        "partial_take_profit_filled": False,
+    }
+
+
 def _position_market_value(position: dict) -> Decimal | None:
     raw_value = position.get("market_value")
     if raw_value is not None:
@@ -512,17 +544,15 @@ async def execute_alpaca_momentum_signal(
     if str(order.get("status", "")).lower() not in {"rejected", "canceled", "expired"}:
         # Persist protection metadata for accepted/partially-filled orders too;
         # the next broker reconciliation will manage the position once filled.
+        control_timestamp = datetime.now(timezone.utc).isoformat()
+        new_control = _new_position_control_fields(
+            pair=pair, stop=stop, target=target,
+            stop_distance=stop_distance, target_distance=target_distance,
+            entry=entry, client_id=client_id, order_id=order.get("id"),
+            now=control_timestamp,
+        )
         await db.alpaca_paper_position_controls.update_one(
-            {"_id": pair},
-            {"$set": {
-                "pair": pair, "stop_loss": str(stop), "take_profit": str(target),
-                "stop_distance": str(stop_distance), "target_distance": str(target_distance),
-                "reference_entry_price": str(entry),
-                "entry_client_order_id": client_id, "entry_order_id": order.get("id"),
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-                "timeframe": "15m+1h",
-            }},
-            upsert=True,
+            {"_id": pair}, {"$set": new_control}, upsert=True,
         )
     await sync_alpaca_paper_portfolio(db, client)
     status = str(order.get("status", "")).lower()
