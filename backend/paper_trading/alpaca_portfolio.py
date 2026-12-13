@@ -69,10 +69,17 @@ def build_fill_position_reconciliation(
         {"type": "unsupported_broker_position", "pair": pair}
         for pair in unsupported_positions
     ]
+    activity_errors = (activities or {}).get("errors", {}) if activities is not None else {}
     fill_activities = (activities or {}).get("fills") if activities is not None else None
     crypto_fees = (activities or {}).get("crypto_fees", []) if activities is not None else []
     usd_fees = (activities or {}).get("fees", []) if activities is not None else []
-    use_activity_fills = fill_activities is not None
+    use_activity_fills = fill_activities is not None and "FILL" not in activity_errors
+    if "FILL" in activity_errors:
+        discrepancies.append({
+            "type": "account_activity_fetch_failed",
+            "activity_type": "FILL",
+            "error_type": activity_errors["FILL"],
+        })
 
     filled_trades = []
     if use_activity_fills:
@@ -152,6 +159,14 @@ def build_fill_position_reconciliation(
     crypto_fee_base_quantity = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
     total_fees_usd = Decimal("0")
     fee_data_complete = activities is None or not filled_trades
+    for fee_type in ("CFEE", "FEE"):
+        if fee_type in activity_errors:
+            fee_data_complete = False
+            discrepancies.append({
+                "type": "account_activity_fetch_failed",
+                "activity_type": fee_type,
+                "error_type": activity_errors[fee_type],
+            })
     if activities is not None and filled_trades and not (crypto_fees or usd_fees):
         fee_data_complete = False
         discrepancies.append({"type": "missing_fee_activity_history"})
@@ -361,10 +376,16 @@ def build_portfolio_snapshot(
 
 
 async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = None) -> dict:
-    """Fetch broker state and persist it in collections dedicated to Alpaca."""
+    """Fetch broker state, fills and fees; persist a complete audit snapshot."""
     account = await client.get_account()
     positions = await client.get_positions()
     orders = await client.get_orders()
+    activities = {"fills": [], "crypto_fees": [], "fees": [], "errors": {}}
+    for activity_type, key in (("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees")):
+        try:
+            activities[key] = await client.get_account_activities(activity_type)
+        except Exception as exc:
+            activities["errors"][activity_type] = type(exc).__name__
     snapshot = build_portfolio_snapshot(
         account, positions, orders, synced_at=synced_at
     )
@@ -374,7 +395,7 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
     await db.alpaca_paper_portfolio.replace_one(
         {"_id": "current"}, snapshot, upsert=True
     )
-    reconciliation = build_fill_position_reconciliation(positions, orders)
+    reconciliation = build_fill_position_reconciliation(positions, orders, activities)
     active_buy_pairs = {
         normalize_alpaca_symbol(order.get("symbol"))
         for order in orders
@@ -421,6 +442,7 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             })
             reconciliation["reconciled"] = False
 
+    reconciliation["activity_fetch_errors"] = activities["errors"]
     reconciliation["_id"] = f"reconciliation:{snapshot['synced_at']}"
     reconciliation["created_at"] = snapshot["synced_at"]
     reconciliation["provider"] = "alpaca"
@@ -437,12 +459,36 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "gross_realized_pnl_usd": reconciliation["gross_realized_pnl_usd"],
         "gross_realized_pnl_complete": reconciliation["gross_realized_pnl_complete"],
         "gross_realized_pnl_by_pair": reconciliation["gross_realized_pnl_by_pair"],
+        "net_realized_pnl_usd": reconciliation["net_realized_pnl_usd"],
+        "net_realized_pnl_complete": reconciliation["net_realized_pnl_complete"],
+        "total_fees_usd": reconciliation["total_fees_usd"],
+        "fee_data_complete": reconciliation["fee_data_complete"],
+        "fill_activity_count": reconciliation["fill_activity_count"],
+        "fee_activity_count": reconciliation["fee_activity_count"],
+        "activity_fetch_errors": activities["errors"],
         "checked_at": snapshot["synced_at"],
     }
     await db.alpaca_paper_portfolio.update_one(
         {"_id": "current"},
         {"$set": {"reconciliation": snapshot["reconciliation"]}},
     )
+
+    for activity_type, key in (("FILL", "fills"), ("CFEE", "crypto_fees"), ("FEE", "fees")):
+        for activity in activities[key]:
+            activity_id = activity.get("id")
+            if not activity_id:
+                continue
+            activity_doc = {
+                "_id": str(activity_id),
+                "provider": "alpaca",
+                "environment": "paper",
+                "activity_type": activity_type,
+                "observed_at": snapshot["synced_at"],
+                "activity": activity,
+            }
+            await db.alpaca_paper_activities.replace_one(
+                {"_id": activity_doc["_id"]}, activity_doc, upsert=True
+            )
 
     for order in snapshot["orders"]:
         order_doc = {
