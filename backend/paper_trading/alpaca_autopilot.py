@@ -14,9 +14,11 @@ from decimal import Decimal, ROUND_DOWN
 from agents.contracts import TradeAction
 from paper_trading.alpaca_execution import (
     ALLOWED_PAIRS, AlpacaExecutionDisabled, AlpacaExecutionError,
-    AlpacaPaperExecutionClient, _client_order_id, normalize_alpaca_symbol,
+    AlpacaPaperExecutionClient, _client_order_id, is_active_alpaca_order,
+    normalize_alpaca_symbol,
 )
 from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio
+from markets.providers.alpaca_market_data import AlpacaMarketData
 from paper_trading.momentum_strategy import evaluate_momentum
 from paper_trading.reentry import reentry_cooldown_remaining
 from risk.engine import DeterministicRiskEngine, OrderProposal, RiskPolicy
@@ -114,21 +116,34 @@ async def _record_order(db, pair: str, side: str, order: dict, *, reason: str, s
 
 
 def _open_order_for_pair(snapshot: dict, pair: str) -> bool:
-    active = {"new", "accepted", "pending_new", "partially_filled",
-              "pending_cancel", "pending_replace"}
     return any(
-        normalize_alpaca_symbol(item.get("symbol")) == normalize_alpaca_symbol(pair) and item.get("status") in active
+        normalize_alpaca_symbol(item.get("symbol")) == normalize_alpaca_symbol(pair) and is_active_alpaca_order(item)
         for item in snapshot.get("orders", [])
     )
 
 def _pending_buy_count(snapshot: dict) -> int:
-    active = {"new", "accepted", "pending_new", "partially_filled",
-              "pending_cancel", "pending_replace"}
     return sum(
         1 for item in snapshot.get("orders", [])
         if str(item.get("side", "")).lower() == "buy"
-        and item.get("status") in active
+        and is_active_alpaca_order(item)
     )
+
+
+def _pending_buy_exposure(snapshot: dict) -> Decimal | None:
+    """Return reserved notional for active BUY orders, or None if it is unknowable."""
+    total = D("0")
+    for order in snapshot.get("orders", []):
+        if str(order.get("side", "")).lower() != "buy" or not is_active_alpaca_order(order):
+            continue
+        if order.get("notional") is not None:
+            total += abs(_dec(order["notional"], "pending order notional"))
+            continue
+        quantity = order.get("qty")
+        price = order.get("limit_price") or order.get("stop_price")
+        if quantity is None or price is None:
+            return None
+        total += abs(_dec(quantity, "pending order quantity") * _dec(price, "pending order price"))
+    return total
 
 
 def _protection_levels(entry: Decimal, control: dict) -> tuple[Decimal, Decimal, Decimal] | None:
@@ -182,8 +197,10 @@ async def manage_alpaca_protective_exits(db) -> dict:
     positions = await client.get_positions()
     if not positions:
         return {"status": "ok", "checked": 0, "submitted": 0}
-    orders = await client.get_orders()
-    from paper_trading.autopilot import _market
+    orders = await client.get_open_orders()
+    # Protective decisions must use the same Alpaca quote feed as the broker
+    # position, never the unrelated Exness primary feed used for XAU/USD.
+    market = AlpacaMarketData()
     checked = 0
     submitted = 0
     now = datetime.now(timezone.utc)
@@ -200,7 +217,7 @@ async def manage_alpaca_protective_exits(db) -> dict:
             continue
         checked += 1
         try:
-            ticker = await _market.get_ticker(pair)
+            ticker = await market.get_ticker(pair)
             mark = _dec(ticker.get("last") or ticker.get("bid") or ticker.get("ask"), "protective mark")
             entry = _dec(position.get("avg_entry_price"), "average entry price")
             quantity = _dec(position.get("qty_available") or position.get("qty"), "available position quantity")
@@ -251,6 +268,10 @@ async def manage_alpaca_protective_exits(db) -> dict:
                 "take_profit" if target is not None and mark >= target else None
             )
             if reason:
+                logger.warning(
+                    "alpaca_protective_trigger pair=%s reason=%s mark=%s entry=%s hard_stop=%s trailing_stop=%s high_water=%s",
+                    pair, reason, mark, entry, stop, trailing, high_water,
+                )
                 client_id = _client_order_id(
                     f"vp-protect:{pair}:{reason}:{control.get('entry_order_id') or control.get('entry_client_order_id')}:{bucket}"
                 )
@@ -318,6 +339,7 @@ async def execute_alpaca_momentum_signal(
 
     # Persist the broker's actual state before making any strategy decision.
     snapshot = await sync_alpaca_paper_portfolio(db, client)
+    reconciliation = snapshot.get("reconciliation") or {}
     broker_position = next(
         (p for p in positions if isinstance(p, dict) and normalize_alpaca_symbol(p.get("symbol")) == pair),
         None,
@@ -363,6 +385,23 @@ async def execute_alpaca_momentum_signal(
 
     if signal.action != TradeAction.BUY:
         return {"pair": pair, "decision": "HOLD", "reason": signal.rationale, "timeframe": "15m+1h"}
+    if reconciliation.get("reconciled") is not True:
+        return {
+            "pair": pair, "decision": "BLOCKED",
+            "reason": "Alpaca broker/fill reconciliation has discrepancies; new entries remain blocked.",
+            "reconciliation_discrepancies": reconciliation.get("discrepancy_count"),
+        }
+
+    # This check is deliberately after the existing-position exit path above:
+    # recovery mode blocks new BUYs without disabling SELL/protective management.
+    runtime_state = await db.paper_runtime.find_one({"_id": "autopilot"}) or {}
+    if runtime_state.get("new_entries_enabled") is not True:
+        return {
+            "pair": pair, "decision": "PAUSED",
+            "reason": "New Alpaca paper entries are paused for controlled recovery; existing positions remain eligible for exits.",
+            "timeframe": "15m+1h",
+        }
+
     last_exit = await db.alpaca_paper_ledger.find_one(
         {"pair": pair, "side": "SELL", "status": "filled"},
         sort=[("timestamp", -1)],
@@ -431,13 +470,22 @@ async def execute_alpaca_momentum_signal(
     stop, target = entry - stop_distance, entry + target_distance
     if stop <= 0 or target <= entry:
         return {"pair": pair, "decision": "HOLD", "reason": "Invalid ATR stop/target geometry."}
-    exposure = sum(
-        (_dec(p.get("market_value", "0"), "position market value") for p in positions if isinstance(p, dict)),
-        D("0"),
+    position_values = [_position_market_value(p) for p in positions if isinstance(p, dict)]
+    if any(value is None for value in position_values):
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Existing broker exposure is incomplete; new entries are paused."}
+    exposure = sum((value for value in position_values if value is not None), D("0"))
+    pending_exposure = _pending_buy_exposure(snapshot)
+    if pending_exposure is None:
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Pending BUY exposure cannot be valued safely; new entries are paused."}
+    configured_gross_exposure_pct = _dec(
+        os.getenv("PAPER_AUTOTRADING_MAX_GROSS_EXPOSURE_PCT", "60"),
+        "exposure limit",
     )
-    exposure_cap = equity * min(D("60"), _dec(os.getenv("PAPER_AUTOTRADING_MAX_GROSS_EXPOSURE_PCT", "60"), "exposure limit")) / 100
+    if configured_gross_exposure_pct <= 0:
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Configured gross exposure limit must be positive."}
+    exposure_cap = equity * min(D("60"), configured_gross_exposure_pct) / 100
     position_cap = position_cap_value
-    headroom = exposure_cap - exposure
+    headroom = exposure_cap - exposure - pending_exposure
     budget = min(cash * D("0.995"), position_cap, headroom)
     risk_budget = equity * policy.max_trade_risk_pct / 100
     risk_qty = risk_budget / stop_distance

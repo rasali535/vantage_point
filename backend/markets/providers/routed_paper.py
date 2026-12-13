@@ -1,8 +1,7 @@
 """Strict symbol-aware market-data routing for paper trading.
 
-XAU/USD is served by Exness only. All enabled non-gold instruments are served
-by Alpaca only. Provider failures are propagated; there is no cross-provider
-fallback.
+XAU/USD uses Exness first with a read-only Twelve Data fallback. Crypto remains
+Alpaca-only; no cross-provider execution routing is permitted.
 """
 from __future__ import annotations
 
@@ -19,14 +18,72 @@ GOLD_PAIR = "XAU/USD"
 class RoutedPaperMarketData:
     """Route the sole Exness instrument and Alpaca-supported instruments."""
 
-    def __init__(self, *, exness: Any | None = None, alpaca: Any | None = None) -> None:
+    def __init__(
+        self, *, exness: Any | None = None, alpaca: Any | None = None,
+        twelve_data: Any | None = None,
+    ) -> None:
         self._exness = exness or ExnessPaperMarketData()
         self._alpaca = alpaca
+        self._twelve_data = twelve_data
 
     def _alpaca_provider(self):
         if self._alpaca is None:
             self._alpaca = AlpacaMarketData()
         return self._alpaca
+
+    def _twelve_data_provider(self):
+        if self._twelve_data is None:
+            from markets.providers.twelve_data import TwelveDataPaperMarketData
+            self._twelve_data = TwelveDataPaperMarketData()
+        return self._twelve_data
+
+    async def _xau_with_readonly_fallback(self, method: str, *args, **kwargs):
+        try:
+            result = await getattr(self._exness, method)(*args, **kwargs)
+            if method == "get_ticker":
+                from datetime import datetime, timezone
+                from paper_trading.candles import _timestamp_seconds
+                stamp = _timestamp_seconds(result.get("timestamp")) if isinstance(result, dict) else None
+                age = datetime.now(timezone.utc).timestamp() - stamp if stamp is not None else None
+                if age is None or age > 1800 or age < -5:
+                    raise ValueError("Exness XAU quote is missing, stale, or future-dated.")
+            elif method == "get_ohlc":
+                from paper_trading.candles import completed_candles, validate_candle_freshness
+                interval = int(kwargs.get("interval", 15))
+                completed = completed_candles(result, interval)
+                if len(completed) < 50:
+                    raise ValueError("Exness XAU history has fewer than 50 completed candles.")
+                validate_candle_freshness(completed, interval)
+            return result
+        except Exception:
+            try:
+                result = await getattr(self._twelve_data_provider(), method)(*args, **kwargs)
+                if method == "get_ticker":
+                    from datetime import datetime, timezone
+                    from paper_trading.candles import _timestamp_seconds
+                    stamp = _timestamp_seconds(result.get("timestamp")) if isinstance(result, dict) else None
+                    age = datetime.now(timezone.utc).timestamp() - stamp if stamp is not None else None
+                    if age is None or age > 1800 or age < -5:
+                        raise ValueError("Twelve Data XAU fallback quote is stale or future-dated.")
+                elif method == "get_ohlc":
+                    from paper_trading.candles import completed_candles, validate_candle_freshness
+                    interval = int(kwargs.get("interval", 15))
+                    completed = completed_candles(result, interval)
+                    if len(completed) < 50:
+                        raise ValueError("Twelve Data XAU fallback has fewer than 50 completed candles.")
+                    validate_candle_freshness(completed, interval)
+                if method == "get_ticker" and isinstance(result, dict):
+                    result = {
+                        **result,
+                        "source": "twelve_data_fallback",
+                        "fallback_from": "exness",
+                        "execution_enabled": False,
+                    }
+                return result
+            except Exception as fallback_error:
+                raise AlpacaMarketDataError(
+                    "XAU/USD market data unavailable from Exness and the Twelve Data read-only fallback."
+                ) from fallback_error
 
     def provider_for(self, pair: str):
         normalized = str(pair).strip().upper()
@@ -63,7 +120,11 @@ class RoutedPaperMarketData:
         return base in equity_symbols
 
     async def get_ticker(self, pair: str) -> dict[str, Any]:
+        if str(pair).strip().upper() == GOLD_PAIR:
+            return await self._xau_with_readonly_fallback("get_ticker", pair)
         return await self.provider_for(pair).get_ticker(pair)
 
     async def get_ohlc(self, pair: str, interval: int = 15) -> list[dict[str, Any]]:
+        if str(pair).strip().upper() == GOLD_PAIR:
+            return await self._xau_with_readonly_fallback("get_ohlc", pair, interval=interval)
         return await self.provider_for(pair).get_ohlc(pair, interval=interval)

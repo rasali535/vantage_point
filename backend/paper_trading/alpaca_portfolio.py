@@ -7,8 +7,11 @@ never touches the local MongoDB simulator or shared trading ledger.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 
-from paper_trading.alpaca_execution import normalize_alpaca_symbol
+from paper_trading.alpaca_execution import (
+    ALLOWED_PAIRS, is_active_alpaca_order, normalize_alpaca_symbol,
+)
 
 
 ACCOUNT_FIELDS = (
@@ -37,6 +40,148 @@ ORDER_FIELDS = (
 
 def _pick(source: dict, fields: tuple[str, ...]) -> dict:
     return {key: source.get(key) for key in fields if key in source}
+
+
+def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
+    """Compare signed cumulative filled quantities with Alpaca's actual positions."""
+    broker_positions = {}
+    unsupported_positions = []
+    for position in positions:
+        if not isinstance(position, dict) or not position.get("symbol"):
+            continue
+        pair = normalize_alpaca_symbol(position.get("symbol"))
+        if pair not in ALLOWED_PAIRS:
+            unsupported_positions.append(pair)
+        try:
+            quantity = Decimal(str(position.get("qty") or "0"))
+        except (InvalidOperation, TypeError, ValueError):
+            quantity = None
+        if quantity is not None and str(position.get("side", "")).lower() == "short":
+            quantity = -abs(quantity)
+        broker_positions[pair] = quantity
+
+    net_fills = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
+    filled_order_counts = {pair: 0 for pair in ALLOWED_PAIRS}
+    filled_orders = []
+    discrepancies = [
+        {"type": "unsupported_broker_position", "pair": pair}
+        for pair in unsupported_positions
+    ]
+    for order in orders:
+        if not isinstance(order, dict) or not order.get("symbol"):
+            continue
+        pair = normalize_alpaca_symbol(order.get("symbol"))
+        try:
+            filled = Decimal(str(order.get("filled_qty") or "0"))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+        if not filled.is_finite() or filled <= 0:
+            continue
+        if pair not in net_fills:
+            discrepancies.append({"type": "unsupported_filled_order", "pair": pair})
+            continue
+        side = str(order.get("side") or "").lower()
+        if side == "buy":
+            net_fills[pair] += filled
+        elif side == "sell":
+            net_fills[pair] -= filled
+        else:
+            discrepancies.append({"type": "unknown_filled_order_side", "pair": pair})
+            continue
+        filled_order_counts[pair] += 1
+        filled_orders.append({**order, "_normalized_pair": pair, "_filled_quantity": filled})
+
+    # Independently calculate gross realized P&L using broker order fill prices
+    # and weighted-average long cost. Fees are deliberately excluded.
+    running = {
+        pair: {"quantity": Decimal("0"), "average_cost": Decimal("0")}
+        for pair in ALLOWED_PAIRS
+    }
+    realized_by_pair = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
+    pnl_complete = True
+    filled_orders.sort(key=lambda item: str(
+        item.get("filled_at") or item.get("updated_at") or item.get("submitted_at") or ""
+    ))
+    for order in filled_orders:
+        pair = order["_normalized_pair"]
+        side = str(order.get("side") or "").lower()
+        quantity = order["_filled_quantity"]
+        timestamp = order.get("filled_at") or order.get("updated_at") or order.get("submitted_at")
+        if not timestamp:
+            discrepancies.append({"type": "filled_order_missing_timestamp", "pair": pair})
+            pnl_complete = False
+        try:
+            price = Decimal(str(order.get("filled_avg_price")))
+            if not price.is_finite() or price <= 0:
+                raise InvalidOperation
+        except (InvalidOperation, TypeError, ValueError):
+            discrepancies.append({
+                "type": "filled_order_missing_average_price",
+                "pair": pair,
+                "order_id": str(order.get("id") or ""),
+            })
+            pnl_complete = False
+            continue
+        state = running[pair]
+        if side == "buy":
+            total_cost = state["quantity"] * state["average_cost"] + quantity * price
+            state["quantity"] += quantity
+            state["average_cost"] = total_cost / state["quantity"]
+        elif side == "sell":
+            if quantity > state["quantity"] + Decimal("0.00000001"):
+                discrepancies.append({
+                    "type": "sell_fill_exceeds_prior_buy_fills",
+                    "pair": pair,
+                    "sell_quantity": str(quantity),
+                    "prior_buy_quantity": str(state["quantity"]),
+                })
+                pnl_complete = False
+            matched = min(quantity, state["quantity"])
+            realized_by_pair[pair] += (price - state["average_cost"]) * matched
+            state["quantity"] = max(Decimal("0"), state["quantity"] - quantity)
+            if state["quantity"] == 0:
+                state["average_cost"] = Decimal("0")
+
+    rows = []
+    tolerance = Decimal("0.00000001")
+    for pair in sorted(ALLOWED_PAIRS):
+        broker_qty = broker_positions.get(pair, Decimal("0"))
+        net_qty = net_fills[pair]
+        difference = net_qty - broker_qty
+        row = {
+            "pair": pair,
+            "broker_quantity": str(broker_qty) if broker_qty is not None else None,
+            "net_filled_quantity": str(net_qty),
+            "quantity_difference": str(difference) if broker_qty is not None else None,
+            "filled_order_count": filled_order_counts[pair],
+            "broker_position_present": pair in broker_positions,
+        }
+        rows.append(row)
+        if broker_qty is None:
+            discrepancies.append({"type": "invalid_broker_position_quantity", "pair": pair})
+        elif abs(difference) > tolerance:
+            discrepancies.append({
+                "type": "filled_order_quantity_mismatch",
+                "pair": pair,
+                "broker_quantity": str(broker_qty),
+                "net_filled_quantity": str(net_qty),
+                "quantity_difference": str(difference),
+            })
+    return {
+        "orders_examined": len(orders),
+        "positions_examined": len(positions),
+        "items": rows,
+        "gross_realized_pnl_usd": str(
+            sum(realized_by_pair.values(), Decimal("0")).quantize(Decimal("0.00000001"))
+        ),
+        "gross_realized_pnl_by_pair": {
+            pair: str(value.quantize(Decimal("0.00000001")))
+            for pair, value in realized_by_pair.items()
+        },
+        "gross_realized_pnl_complete": pnl_complete,
+        "discrepancies": discrepancies,
+        "reconciled": not discrepancies and pnl_complete,
+    }
 
 
 def build_portfolio_snapshot(
@@ -83,7 +228,8 @@ def build_portfolio_snapshot(
             }),
         },
         "limitations": [
-            "Orders are the most recent API sample, not a complete historical ledger.",
+            "Order history is fetched in 500-order pages and fails closed beyond the 10,000-order pagination safety limit.",
+            "Filled quantities and average prices are order-level aggregates, not individual execution activity rows.",
             "This snapshot is read-only and does not represent a strategy execution cycle.",
         ],
     }
@@ -103,6 +249,76 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
     await db.alpaca_paper_portfolio.replace_one(
         {"_id": "current"}, snapshot, upsert=True
     )
+    reconciliation = build_fill_position_reconciliation(positions, orders)
+    active_buy_pairs = {
+        normalize_alpaca_symbol(order.get("symbol"))
+        for order in orders
+        if str(order.get("side") or "").lower() == "buy"
+        and is_active_alpaca_order(order)
+    }
+    broker_position_pairs = {
+        normalize_alpaca_symbol(position.get("symbol"))
+        for position in positions if isinstance(position, dict) and position.get("symbol")
+    }
+    for pair in ALLOWED_PAIRS:
+        control = await db.alpaca_paper_position_controls.find_one({"_id": pair})
+        if control:
+            present = pair in broker_position_pairs
+            reconciliation_status = (
+                "active" if present else
+                "pending_entry" if pair in active_buy_pairs else
+                "orphaned"
+            )
+            await db.alpaca_paper_position_controls.update_one(
+                {"_id": pair},
+                {"$set": {
+                    "broker_position_present": present,
+                    "broker_quantity": next(
+                        (str(position.get("qty")) for position in positions
+                         if normalize_alpaca_symbol(position.get("symbol")) == pair),
+                        "0",
+                    ),
+                    "reconciliation_status": reconciliation_status,
+                    "reconciled_at": snapshot["synced_at"],
+                    "manual_review_required": reconciliation_status == "orphaned",
+                }},
+            )
+            if reconciliation_status == "orphaned":
+                reconciliation["discrepancies"].append({
+                    "type": "orphaned_protection_control",
+                    "pair": pair,
+                })
+                reconciliation["reconciled"] = False
+        elif pair in broker_position_pairs:
+            reconciliation["discrepancies"].append({
+                "type": "missing_protection_control",
+                "pair": pair,
+            })
+            reconciliation["reconciled"] = False
+
+    reconciliation["_id"] = f"reconciliation:{snapshot['synced_at']}"
+    reconciliation["created_at"] = snapshot["synced_at"]
+    reconciliation["provider"] = "alpaca"
+    reconciliation["environment"] = "paper"
+    reconciliation["broker_equity"] = snapshot["account"].get("equity")
+    reconciliation["broker_cash"] = snapshot["account"].get("cash")
+    await db.alpaca_paper_reconciliation.insert_one(reconciliation)
+    snapshot["reconciliation"] = {
+        "reconciled": reconciliation["reconciled"],
+        "orders_examined": reconciliation["orders_examined"],
+        "positions_examined": reconciliation["positions_examined"],
+        "discrepancy_count": len(reconciliation["discrepancies"]),
+        "discrepancies": reconciliation["discrepancies"],
+        "gross_realized_pnl_usd": reconciliation["gross_realized_pnl_usd"],
+        "gross_realized_pnl_complete": reconciliation["gross_realized_pnl_complete"],
+        "gross_realized_pnl_by_pair": reconciliation["gross_realized_pnl_by_pair"],
+        "checked_at": snapshot["synced_at"],
+    }
+    await db.alpaca_paper_portfolio.update_one(
+        {"_id": "current"},
+        {"$set": {"reconciliation": snapshot["reconciliation"]}},
+    )
+
     for order in snapshot["orders"]:
         order_doc = {
             "_id": str(order["id"]),

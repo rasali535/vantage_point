@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from paper_trading.candles import completed_candles
+from paper_trading.candles import completed_candles, validate_candle_freshness
 
 
 class CompletedCandlesTests(unittest.TestCase):
@@ -37,6 +37,29 @@ class CompletedCandlesTests(unittest.TestCase):
     def test_invalid_timeframe_is_rejected(self):
         with self.assertRaises(ValueError):
             completed_candles([], 0)
+
+    def test_rejects_stale_completed_candle_series(self):
+        now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        candles = [{"timestamp": datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc).timestamp()}]
+        with self.assertRaisesRegex(ValueError, "stale"):
+            validate_candle_freshness(candles, 15, now=now)
+
+    def test_rejects_duplicate_or_out_of_order_candles(self):
+        now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        candles = [
+            {"timestamp": datetime(2026, 12, 4, 11, 15, tzinfo=timezone.utc).timestamp()},
+            {"timestamp": datetime(2026, 12, 4, 11, 15, tzinfo=timezone.utc).timestamp()},
+        ]
+        with self.assertRaisesRegex(ValueError, "duplicated or out of order"):
+            validate_candle_freshness(candles, 15, now=now)
+
+    def test_accepts_recent_ordered_completed_candles(self):
+        now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        candles = [
+            {"timestamp": datetime(2026, 12, 4, 11, 15, tzinfo=timezone.utc).timestamp()},
+            {"timestamp": datetime(2026, 12, 4, 11, 30, tzinfo=timezone.utc).timestamp()},
+        ]
+        self.assertTrue(validate_candle_freshness(candles, 15, now=now))
 
 
 if __name__ == "__main__":

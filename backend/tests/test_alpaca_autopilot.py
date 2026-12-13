@@ -4,13 +4,20 @@ from unittest.mock import patch
 from decimal import Decimal
 
 from paper_trading.alpaca_autopilot import (
-    _cycle_key, _open_order_for_pair, _position_cap_breach,
+    _cycle_key, _open_order_for_pair, _pending_buy_exposure, _position_cap_breach,
     _position_market_value, _protection_levels, execute_alpaca_momentum_signal,
 )
 from paper_trading.alpaca_execution import ALLOWED_PAIRS
+from paper_trading.autopilot import _new_entries_enabled
 
 
 class AlpacaMomentumRoutingTests(unittest.IsolatedAsyncioTestCase):
+    def test_new_entries_require_explicit_runtime_opt_in(self):
+        self.assertFalse(_new_entries_enabled(None))
+        self.assertFalse(_new_entries_enabled({"enabled": True}))
+        self.assertFalse(_new_entries_enabled({"new_entries_enabled": False}))
+        self.assertTrue(_new_entries_enabled({"new_entries_enabled": True}))
+
     def test_allowlist_is_limited_to_supported_crypto_pairs(self):
         self.assertEqual(ALLOWED_PAIRS, {"BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"})
         self.assertNotIn("XAU/USD", ALLOWED_PAIRS)
@@ -84,6 +91,21 @@ class AlpacaMomentumRoutingTests(unittest.IsolatedAsyncioTestCase):
             Decimal("100000"), Decimal("20"),
         )
         self.assertTrue(breach["unknown"])
+
+    def test_pending_buy_exposure_includes_market_notional_and_limit_orders(self):
+        snapshot = {"orders": [
+            {"side": "buy", "status": "new", "notional": "250"},
+            {"side": "buy", "status": "partially_filled", "qty": "2", "limit_price": "100"},
+            {"side": "sell", "status": "new", "notional": "500"},
+            {"side": "buy", "status": "filled", "notional": "900"},
+        ]}
+        self.assertEqual(_pending_buy_exposure(snapshot), Decimal("450"))
+
+    def test_pending_market_buy_without_known_notional_fails_closed(self):
+        snapshot = {"orders": [
+            {"side": "buy", "status": "accepted", "qty": "0.2", "type": "market"},
+        ]}
+        self.assertIsNone(_pending_buy_exposure(snapshot))
 
     async def test_execution_flag_off_returns_disabled_without_touching_database(self):
         import os

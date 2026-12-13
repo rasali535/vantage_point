@@ -18,11 +18,14 @@ from agents.contracts import PortfolioRiskSnapshot, TradeAction
 from markets.providers.routed_paper import RoutedPaperMarketData
 from database import get_database
 from paper_trading.reentry import reentry_cooldown_remaining
-from paper_trading.candles import completed_candles
-from paper_trading.alpaca_execution import ALLOWED_PAIRS
+from paper_trading.candles import completed_candles, validate_candle_freshness
+from paper_trading.alpaca_execution import (
+    ALLOWED_PAIRS, AlpacaExecutionDisabled, AlpacaPaperExecutionClient,
+)
 from paper_trading.alpaca_autopilot import (
     execute_alpaca_momentum_signal, manage_alpaca_protective_exits,
 )
+from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio
 from paper_trading.engine import (
     PaperTradeError,
     account_equity,
@@ -63,6 +66,11 @@ def _utcnow() -> datetime:
 
 def _enabled_by_operator() -> bool:
     return os.getenv("PAPER_AUTOTRADING_ALLOWED", "true").lower() == "true"
+
+
+def _new_entries_enabled(runtime_state: dict | None) -> bool:
+    """New entries are opt-in; missing/legacy runtime fields remain safely paused."""
+    return isinstance(runtime_state, dict) and runtime_state.get("new_entries_enabled") is True
 
 
 def _active_risk_policy() -> RiskPolicy:
@@ -680,6 +688,29 @@ async def run_autopilot_cycle(db=None) -> dict:
     state = await db.paper_runtime.find_one({"_id": "autopilot"})
     if not state or state.get("enabled") is not True:
         return {"status": "stopped"}
+    # The worker remains enabled for reconciliation and protective monitoring.
+    # New entries require an explicit operator-controlled runtime opt-in.
+    new_entries_enabled = _new_entries_enabled(state)
+    broker_reconciliation = {"status": "not_configured", "reconciled": None}
+    if os.getenv("ALPACA_EXECUTION_ENABLED", "false").lower() == "true":
+        try:
+            alpaca_client = AlpacaPaperExecutionClient()
+            broker_snapshot = await sync_alpaca_paper_portfolio(db, alpaca_client)
+            broker_reconciliation = broker_snapshot.get("reconciliation") or {
+                "status": "missing_reconciliation_report", "reconciled": False,
+            }
+            broker_reconciliation["status"] = (
+                "clean" if broker_reconciliation.get("reconciled") is True else "discrepancies"
+            )
+        except Exception as exc:
+            broker_reconciliation = {
+                "status": "failed", "reconciled": False,
+                "error_type": type(exc).__name__,
+            }
+            logger.error(
+                "alpaca_cycle_reconciliation_failed error_type=%s",
+                type(exc).__name__,
+            )
 
     account = await _get_account(db)
     account, held_prices, protective_exits = await _mark_and_protect_positions(db, account)
@@ -773,12 +804,24 @@ async def run_autopilot_cycle(db=None) -> dict:
                         m15_error = ("M15", "InsufficientCompletedCandles",
                                      "Fewer than 50 completed M15 candles are available.")
                         candles_15m = None
+                    else:
+                        try:
+                            validate_candle_freshness(candles_15m, 15)
+                        except ValueError as exc:
+                            m15_error = ("M15", "InvalidOrStaleCandles", str(exc))
+                            candles_15m = None
                 if candles_1h is not None:
                     candles_1h = completed_candles(candles_1h, 60)
                     if len(candles_1h) < 50:
                         h1_error = ("H1", "InsufficientCompletedCandles",
                                     "Fewer than 50 completed H1 candles are available.")
                         candles_1h = None
+                    else:
+                        try:
+                            validate_candle_freshness(candles_1h, 60)
+                        except ValueError as exc:
+                            h1_error = ("H1", "InvalidOrStaleCandles", str(exc))
+                            candles_1h = None
                 errors = [error for error in (ticker_error, m15_error, h1_error) if error]
                 return pair, ticker, candles_15m, candles_1h, errors
 
@@ -833,13 +876,17 @@ async def run_autopilot_cycle(db=None) -> dict:
                 )
                 return {"pair": pair, "status": "available", "attempted": True}
             except Exception as exc:
-                logger.warning("ralion_mari_market_advisory_failed pair=%s error_type=%s",
-                               pair, type(exc).__name__)
+                logger.warning(
+                    "ralion_mari_market_advisory_failed pair=%s error_type=%s status_code=%s",
+                    pair, type(exc).__name__, getattr(exc, "status_code", None),
+                )
                 record = {
                     "_id": f"{mari_scan_id}:{pair.replace('/', '_')}",
                     "scan_id": mari_scan_id, "pair": pair,
                     "timestamp": _utcnow().isoformat(), "status": "failed",
-                    "error_type": type(exc).__name__, "advisory_only": True,
+                    "error_type": type(exc).__name__,
+                    "error_status_code": getattr(exc, "status_code", None),
+                    "advisory_only": True,
                     "decision_authority": False, "execution_mode": "paper",
                 }
                 try:
@@ -921,6 +968,22 @@ async def run_autopilot_cycle(db=None) -> dict:
         candidates.sort(key=lambda item: item[0], reverse=True)
         for _, pair, ticker, candles_15m, candles_1h in candidates:
             try:
+                if broker_reconciliation.get("reconciled") is False and pair not in ALLOWED_PAIRS:
+                    results.append({
+                        "pair": pair,
+                        "decision": "BLOCKED",
+                        "reason": "Alpaca broker reconciliation is not clean; new entries are blocked.",
+                        "timeframe": "15m+1h",
+                    })
+                    continue
+                if not new_entries_enabled and pair not in ALLOWED_PAIRS:
+                    results.append({
+                        "pair": pair,
+                        "decision": "PAUSED",
+                        "reason": "New paper entries are paused for controlled recovery; existing positions remain under protection.",
+                        "timeframe": "15m+1h",
+                    })
+                    continue
                 if pair in ALLOWED_PAIRS:
                     results.append(await execute_alpaca_momentum_signal(
                         db, pair, ticker, candles_15m, candles_1h
@@ -961,6 +1024,8 @@ async def run_autopilot_cycle(db=None) -> dict:
         "timestamp": _utcnow().isoformat(),
         "strategy": "15m_1h_momentum",
         "timeframes": ["15m", "1h"],
+        "new_entries_enabled": new_entries_enabled,
+        "broker_reconciliation": broker_reconciliation,
         "pairs_considered": len(pairs),
         "pairs_checked": len(results),
         "market_data_pairs_checked": market_data_pairs_checked,

@@ -116,12 +116,104 @@ class AlpacaMarketData:
             raise AlpacaMarketDataError(f"Alpaca returned an invalid bid/ask for {normalized}.")
         last = (bid + ask) / 2
         timestamp = _utc_timestamp(quote.get("t") or quote.get("timestamp"))
+        if timestamp is None:
+            raise AlpacaMarketDataError(f"Alpaca returned a quote without a timestamp for {normalized}.")
+        observed_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        quote_age = (datetime.now(timezone.utc) - observed_at).total_seconds()
+        if quote_age > 60 or quote_age < -5:
+            raise AlpacaMarketDataError(
+                f"Alpaca returned a stale or future-dated quote for {normalized}."
+            )
         return {
             "pair": normalized, "bid": bid, "ask": ask, "last": last,
             "high_24h": last, "low_24h": last, "volume_24h": 0.0,
             "open": last, "change_percent": 0.0, "timestamp": timestamp,
             "source": "alpaca_read_only",
         }
+
+    async def _aggregate_hourly_from_15m(
+        self, normalized: str, symbol: str, asset_class: str,
+        start: datetime, end: datetime,
+    ) -> list[dict[str, Any]]:
+        """Build H1 bars only from four contiguous completed M15 bars."""
+        if asset_class != "crypto":
+            return []
+        params_base = {
+            "timeframe": "15Min",
+            "start": start.isoformat().replace("+00:00", "Z"),
+            "end": end.isoformat().replace("+00:00", "Z"),
+            "limit": 1000,
+            "sort": "asc",
+            "symbols": normalized,
+        }
+        url = f"{self.data_url}/v1beta3/crypto/us/bars"
+        raw_bars: list[dict[str, Any]] = []
+        page_token: str | None = None
+        seen_tokens: set[str] = set()
+        for _ in range(20):
+            params = dict(params_base)
+            if page_token:
+                params["page_token"] = page_token
+            payload = await self._get(url, params)
+            page_bars = (payload.get("bars") or {}).get(normalized, [])
+            if not isinstance(page_bars, list):
+                raise AlpacaMarketDataError(
+                    f"Alpaca returned invalid M15 fallback history for {normalized}."
+                )
+            raw_bars.extend(page_bars)
+            next_token = payload.get("next_page_token")
+            if not next_token:
+                break
+            next_token = str(next_token)
+            if next_token in seen_tokens:
+                raise AlpacaMarketDataError(
+                    f"Alpaca repeated an M15 fallback pagination token for {normalized}."
+                )
+            seen_tokens.add(next_token)
+            page_token = next_token
+        else:
+            raise AlpacaMarketDataError(
+                f"Alpaca M15 fallback history exceeded the pagination safety limit for {normalized}."
+            )
+
+        groups: dict[int, dict[int, dict[str, Any]]] = {}
+        for bar in raw_bars:
+            try:
+                stamp = int(datetime.fromisoformat(
+                    str(bar["t"]).replace("Z", "+00:00")
+                ).timestamp())
+                opened, high, low, close = (float(bar[k]) for k in ("o", "h", "l", "c"))
+                if min(opened, high, low, close) <= 0 or high < max(opened, close, low) or low > min(opened, close, high):
+                    continue
+                hour_start = stamp - (stamp % 3600)
+                slot = (stamp - hour_start) // 900
+                if slot not in (0, 1, 2, 3) or stamp != hour_start + slot * 900:
+                    continue
+                groups.setdefault(hour_start, {})[slot] = {
+                    "timestamp": stamp, "open": opened, "high": high,
+                    "low": low, "close": close,
+                    "volume": float(bar.get("v") or 0),
+                }
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+
+        hourly = []
+        for hour_start, parts in sorted(groups.items()):
+            if set(parts) != {0, 1, 2, 3}:
+                continue
+            ordered = [parts[index] for index in range(4)]
+            hourly.append({
+                "timestamp": hour_start,
+                "open": ordered[0]["open"],
+                "high": max(item["high"] for item in ordered),
+                "low": min(item["low"] for item in ordered),
+                "close": ordered[-1]["close"],
+                "vwap": sum(item["close"] * item["volume"] for item in ordered)
+                        / max(sum(item["volume"] for item in ordered), 1e-12),
+                "volume": sum(item["volume"] for item in ordered),
+                "source": "alpaca_m15_aggregated_h1",
+            })
+        return hourly
 
     async def get_ohlc(self, pair: str, interval: int = 15) -> list[dict[str, Any]]:
         normalized, symbol, asset_class = self._normalize_pair(pair)
@@ -195,6 +287,17 @@ class AlpacaMarketData:
                 })
             except (KeyError, TypeError, ValueError, OverflowError):
                 continue
+        if len(candles) < 50 and timeframe == "1Hour" and asset_class == "crypto":
+            aggregated = await self._aggregate_hourly_from_15m(
+                normalized, symbol, asset_class, start, end
+            )
+            if len(aggregated) >= 50:
+                return aggregated
+            raise AlpacaMarketDataError(
+                f"Alpaca returned {len(candles)} valid H1 candles and "
+                f"{len(aggregated)} complete H1 candles aggregated from M15 for {normalized}; "
+                "at least 50 are required."
+            )
         if len(candles) < 50:
             raise AlpacaMarketDataError(
                 f"Alpaca returned {len(candles)} valid {timeframe} candles for {normalized}; at least 50 are required."

@@ -17,6 +17,16 @@ import httpx
 PAPER_URL = "https://paper-api.alpaca.markets"
 ALLOWED_PAIRS = frozenset({"BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"})
 
+TERMINAL_ORDER_STATUSES = frozenset({
+    "filled", "canceled", "cancelled", "expired", "rejected", "replaced",
+})
+
+
+def is_active_alpaca_order(order: dict) -> bool:
+    """Unknown/non-terminal broker statuses are treated as active for risk purposes."""
+    status = str(order.get("status") or "").strip().lower()
+    return bool(status) and status not in TERMINAL_ORDER_STATUSES
+
 
 def normalize_alpaca_symbol(symbol: str) -> str:
     """Normalize broker symbols (BTCUSD) and strategy pairs (BTC/USD)."""
@@ -119,14 +129,42 @@ class AlpacaPaperExecutionClient:
             raise AlpacaExecutionError("Alpaca positions response was invalid.")
         return result
 
-    async def get_orders(self) -> list:
+    async def get_open_orders(self) -> list:
+        """Fetch only active orders for the 10-second protective monitor."""
         result = await self._request(
             "GET", "/v2/orders",
-            params={"status": "all", "limit": 100, "direction": "desc"},
+            params={"status": "open", "limit": 500, "direction": "desc"},
         )
-        if not isinstance(result, list):
-            raise AlpacaExecutionError("Alpaca orders response was invalid.")
+        if not isinstance(result, list) or any(not isinstance(item, dict) for item in result):
+            raise AlpacaExecutionError("Alpaca open-orders response was invalid.")
         return result
+
+    async def get_orders(self) -> list:
+        """Fetch the complete available order history, including partial/cancelled fills.
+
+        Alpaca returns orders newest-first. Use before_order_id with the last
+        order ID because the Trading API order list has no next_page_token.
+        """
+        orders: list[dict] = []
+        page_token: str | None = None
+        seen_tokens: set[str] = set()
+        page_size = 500
+        for _ in range(20):
+            params = {"status": "all", "limit": page_size, "direction": "desc"}
+            if page_token:
+                params["before_order_id"] = page_token
+            page = await self._request("GET", "/v2/orders", params=params)
+            if not isinstance(page, list) or any(not isinstance(item, dict) for item in page):
+                raise AlpacaExecutionError("Alpaca orders response was invalid.")
+            orders.extend(page)
+            if len(page) < page_size:
+                return orders
+            next_token = str(page[-1].get("id") or "")
+            if not next_token or next_token in seen_tokens:
+                raise AlpacaExecutionError("Alpaca order history pagination repeated or omitted its cursor.")
+            seen_tokens.add(next_token)
+            page_token = next_token
+        raise AlpacaExecutionError("Alpaca order history exceeded the pagination safety limit.")
 
     async def _get_account(self) -> dict:
         account = await self._request("GET", "/v2/account")

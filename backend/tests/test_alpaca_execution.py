@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 from paper_trading.alpaca_execution import (
@@ -65,6 +66,53 @@ class AlpacaExecutionSafetyTests(unittest.TestCase):
 
 
 class AlpacaExecutionAsyncSafetyTests(unittest.IsolatedAsyncioTestCase):
+    def test_unknown_and_pending_broker_statuses_are_treated_as_active(self):
+        from paper_trading.alpaca_execution import is_active_alpaca_order
+        for status in ("pending_review", "accepted_for_bidding", "held", "done_for_day", "unknown_future_status"):
+            self.assertTrue(is_active_alpaca_order({"status": status}))
+        for status in ("filled", "canceled", "expired", "rejected", "replaced"):
+            self.assertFalse(is_active_alpaca_order({"status": status}))
+
+    async def test_get_open_orders_uses_active_order_filter_without_history_paging(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+        client._request = AsyncMock(return_value=[{"id": "open-1", "status": "new"}])
+        result = await client.get_open_orders()
+        self.assertEqual(result[0]["id"], "open-1")
+        params = client._request.await_args.kwargs["params"]
+        self.assertEqual(params, {"status": "open", "limit": 500, "direction": "desc"})
+
+    async def test_get_orders_paginates_with_before_order_id(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+        first_page = [{"id": f"order-{index}"} for index in range(500)]
+        second_page = [{"id": "older-order"}]
+        client._request = AsyncMock(side_effect=[first_page, second_page])
+
+        orders = await client.get_orders()
+
+        self.assertEqual(len(orders), 501)
+        first_params = client._request.await_args_list[0].kwargs["params"]
+        second_params = client._request.await_args_list[1].kwargs["params"]
+        self.assertEqual(first_params["limit"], 500)
+        self.assertNotIn("before_order_id", first_params)
+        self.assertEqual(second_params["before_order_id"], "order-499")
+        self.assertNotIn("page_token", second_params)
+
     async def test_disallowed_pair_never_submits(self):
         with patch.dict(os.environ, {
             "ALPACA_PAPER_ONLY": "true",

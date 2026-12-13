@@ -80,6 +80,32 @@ class RalionMariClientTests(unittest.IsolatedAsyncioTestCase):
                 deterministic_proposal={}, performance={},
             )
 
+    async def test_client_exposes_http_status_without_response_body(self):
+        import httpx
+        from agents.ralion_mari_client import RalionMariHTTPError
+
+        client = RalionMariClient()
+        client.url = "https://example.test/intelligence"
+        client.api_key = "test-secret"
+
+        class FakeAsyncClient:
+            def __init__(self, timeout): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def post(self, *args, **kwargs):
+                request = httpx.Request("POST", "https://example.test/intelligence")
+                response = httpx.Response(401, request=request, text="sensitive response body")
+                return response
+
+        with patch("agents.ralion_mari_client.httpx.AsyncClient", FakeAsyncClient):
+            with self.assertRaises(RalionMariHTTPError) as raised:
+                await client.analyse(
+                    pair="BTC/USD", ticker={}, market={}, technical={}, risk={},
+                    deterministic_proposal={}, performance={},
+                )
+        self.assertEqual(raised.exception.status_code, 401)
+        self.assertNotIn("sensitive", str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
