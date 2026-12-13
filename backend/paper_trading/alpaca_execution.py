@@ -169,7 +169,7 @@ class AlpacaPaperExecutionClient:
     async def get_account_activities(self, activity_type: str) -> list:
         """Fetch full paper-account activity history for fills and fee reconciliation."""
         activity_type = str(activity_type or "").upper()
-        if activity_type not in {"FILL", "CFEE", "FEE"}:
+        if activity_type not in {"FILL", "CFEE", "FEE", "TRANS", "MISC"}:
             raise AlpacaExecutionError("Unsupported Alpaca account activity type.")
         activities: list[dict] = []
         page_token: str | None = None
@@ -199,6 +199,21 @@ class AlpacaPaperExecutionClient:
         raise AlpacaExecutionError(
             f"Alpaca {activity_type} activity history exceeded the pagination safety limit."
         )
+
+    async def get_portfolio_history(self) -> dict:
+        """Fetch Alpaca's account-level equity/P&L history for reconciliation."""
+        result = await self._request(
+            "GET",
+            "/v2/account/portfolio/history",
+            params={
+                "period": "all",
+                "intraday_reporting": "continuous",
+                "pnl_reset": "no_reset",
+            },
+        )
+        if not isinstance(result, dict):
+            raise AlpacaExecutionError("Alpaca portfolio history response was invalid.")
+        return result
 
     async def _get_account(self) -> dict:
         account = await self._request("GET", "/v2/account")
