@@ -5,7 +5,8 @@ from decimal import Decimal
 
 from paper_trading.alpaca_autopilot import (
     _cycle_key, _open_order_for_pair, _pending_buy_exposure, _position_cap_breach,
-    _position_market_value, _protection_levels, execute_alpaca_momentum_signal,
+    _position_market_value, _protection_levels, _new_position_control_fields,
+    execute_alpaca_momentum_signal,
 )
 from paper_trading.alpaca_execution import ALLOWED_PAIRS
 from paper_trading.autopilot import _new_entries_enabled
@@ -41,6 +42,31 @@ class AlpacaMomentumRoutingTests(unittest.IsolatedAsyncioTestCase):
         ]}
         self.assertTrue(_open_order_for_pair(snapshot, "BTC/USD"))
         self.assertFalse(_open_order_for_pair(snapshot, "ETH/USD"))
+
+    def test_new_entry_resets_all_trailing_and_partial_profit_state(self):
+        entry = Decimal("48212.56")
+        control = _new_position_control_fields(
+            pair="BTC/USD",
+            stop=Decimal("47963.45"),
+            target=Decimal("48710.78"),
+            stop_distance=Decimal("249.11"),
+            target_distance=Decimal("498.22"),
+            entry=entry,
+            client_id="vp-entry-new",
+            order_id="new-order-id",
+            now="2026-12-13T18:00:00+00:00",
+        )
+
+        self.assertEqual(control["high_water_mark"], str(entry))
+        self.assertEqual(control["last_mark"], str(entry))
+        self.assertIsNone(control["trailing_stop"])
+        self.assertIsNone(control["profit_lock_armed_at"])
+        self.assertIsNone(control["partial_take_profit_order_id"])
+        self.assertIsNone(control["partial_take_profit_client_order_id"])
+        self.assertIsNone(control["partial_take_profit_status"])
+        self.assertIsNone(control["partial_take_profit_submitted_at"])
+        self.assertFalse(control["partial_take_profit_filled"])
+        self.assertEqual(control["entry_order_id"], "new-order-id")
 
     def test_protection_levels_rebase_to_broker_weighted_entry_and_keep_two_r_target(self):
         levels = _protection_levels(
