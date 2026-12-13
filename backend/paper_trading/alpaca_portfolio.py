@@ -368,7 +368,11 @@ def build_fill_position_reconciliation(
     for activity in transfers + miscellaneous:
         if not isinstance(activity, dict):
             continue
-        activity_type = str(activity.get("activity_type") or "OTHER")
+        activity_type = str(activity.get("activity_type") or "OTHER").upper()
+        # MISC is a broad Alpaca alias and can include CFEE/FEE records already
+        # accounted for above. Do not double-count those fees as cash transfers.
+        if activity_type in {"CFEE", "FEE"}:
+            continue
         try:
             net_amount = Decimal(str(activity.get("net_amount") or "0"))
             non_trade_cashflow_by_type[activity_type] = (
@@ -376,11 +380,15 @@ def build_fill_position_reconciliation(
             )
         except (InvalidOperation, TypeError, ValueError):
             discrepancies.append({"type": "invalid_non_trade_cashflow", "activity_type": activity_type})
-        if activity.get("symbol") and activity.get("qty") not in (None, "", "0", 0):
+        try:
+            activity_quantity = Decimal(str(activity.get("qty") or "0"))
+        except (InvalidOperation, TypeError, ValueError):
+            activity_quantity = Decimal("0")
+        if activity.get("symbol") and activity_quantity != 0:
             non_trade_asset_activities.append({
                 "activity_type": activity_type,
                 "symbol": str(activity.get("symbol")),
-                "qty": str(activity.get("qty")),
+                "qty": str(activity_quantity),
                 "description": str(activity.get("description") or ""),
             })
     if non_trade_asset_activities:
