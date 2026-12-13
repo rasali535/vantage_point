@@ -115,30 +115,24 @@ async def _record_order(db, pair: str, side: str, order: dict, *, reason: str, s
 
 
 def _open_order_for_pair(snapshot: dict, pair: str) -> bool:
-    active = {"new", "accepted", "pending_new", "partially_filled",
-              "pending_cancel", "pending_replace"}
     return any(
-        normalize_alpaca_symbol(item.get("symbol")) == normalize_alpaca_symbol(pair) and item.get("status") in active
+        normalize_alpaca_symbol(item.get("symbol")) == normalize_alpaca_symbol(pair) and is_active_alpaca_order(item)
         for item in snapshot.get("orders", [])
     )
 
 def _pending_buy_count(snapshot: dict) -> int:
-    active = {"new", "accepted", "pending_new", "partially_filled",
-              "pending_cancel", "pending_replace"}
     return sum(
         1 for item in snapshot.get("orders", [])
         if str(item.get("side", "")).lower() == "buy"
-        and item.get("status") in active
+        and is_active_alpaca_order(item)
     )
 
 
 def _pending_buy_exposure(snapshot: dict) -> Decimal | None:
     """Return reserved notional for active BUY orders, or None if it is unknowable."""
-    active = {"new", "accepted", "pending_new", "partially_filled",
-              "pending_cancel", "pending_replace"}
     total = D("0")
     for order in snapshot.get("orders", []):
-        if str(order.get("side", "")).lower() != "buy" or order.get("status") not in active:
+        if str(order.get("side", "")).lower() != "buy" or not is_active_alpaca_order(order):
             continue
         if order.get("notional") is not None:
             total += abs(_dec(order["notional"], "pending order notional"))
