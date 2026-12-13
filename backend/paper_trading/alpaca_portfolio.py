@@ -7,8 +7,9 @@ never touches the local MongoDB simulator or shared trading ledger.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 
-from paper_trading.alpaca_execution import normalize_alpaca_symbol
+from paper_trading.alpaca_execution import ALLOWED_PAIRS, normalize_alpaca_symbol
 
 
 ACCOUNT_FIELDS = (
@@ -37,6 +38,79 @@ ORDER_FIELDS = (
 
 def _pick(source: dict, fields: tuple[str, ...]) -> dict:
     return {key: source.get(key) for key in fields if key in source}
+
+
+def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
+    """Compare signed cumulative filled quantities with Alpaca's actual positions."""
+    broker_positions = {}
+    for position in positions:
+        if not isinstance(position, dict) or not position.get("symbol"):
+            continue
+        pair = normalize_alpaca_symbol(position.get("symbol"))
+        try:
+            quantity = Decimal(str(position.get("qty") or "0"))
+        except (InvalidOperation, TypeError, ValueError):
+            quantity = None
+        if quantity is not None and str(position.get("side", "")).lower() == "short":
+            quantity = -abs(quantity)
+        broker_positions[pair] = quantity
+
+    net_fills = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
+    filled_order_counts = {pair: 0 for pair in ALLOWED_PAIRS}
+    for order in orders:
+        if not isinstance(order, dict) or not order.get("symbol"):
+            continue
+        pair = normalize_alpaca_symbol(order.get("symbol"))
+        if pair not in net_fills:
+            continue
+        try:
+            filled = Decimal(str(order.get("filled_qty") or "0"))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+        if not filled.is_finite() or filled <= 0:
+            continue
+        side = str(order.get("side") or "").lower()
+        if side == "buy":
+            net_fills[pair] += filled
+        elif side == "sell":
+            net_fills[pair] -= filled
+        else:
+            continue
+        filled_order_counts[pair] += 1
+
+    rows = []
+    discrepancies = []
+    tolerance = Decimal("0.00000001")
+    for pair in sorted(ALLOWED_PAIRS):
+        broker_qty = broker_positions.get(pair, Decimal("0"))
+        net_qty = net_fills[pair]
+        difference = net_qty - broker_qty
+        row = {
+            "pair": pair,
+            "broker_quantity": str(broker_qty) if broker_qty is not None else None,
+            "net_filled_quantity": str(net_qty),
+            "quantity_difference": str(difference) if broker_qty is not None else None,
+            "filled_order_count": filled_order_counts[pair],
+            "broker_position_present": pair in broker_positions,
+        }
+        rows.append(row)
+        if broker_qty is None:
+            discrepancies.append({"type": "invalid_broker_position_quantity", "pair": pair})
+        elif abs(difference) > tolerance:
+            discrepancies.append({
+                "type": "filled_order_quantity_mismatch",
+                "pair": pair,
+                "broker_quantity": str(broker_qty),
+                "net_filled_quantity": str(net_qty),
+                "quantity_difference": str(difference),
+            })
+    return {
+        "orders_examined": len(orders),
+        "positions_examined": len(positions),
+        "items": rows,
+        "discrepancies": discrepancies,
+        "reconciled": not discrepancies,
+    }
 
 
 def build_portfolio_snapshot(
@@ -103,6 +177,59 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
     await db.alpaca_paper_portfolio.replace_one(
         {"_id": "current"}, snapshot, upsert=True
     )
+    reconciliation = build_fill_position_reconciliation(positions, orders)
+    active_statuses = {
+        "new", "accepted", "pending_new", "partially_filled",
+        "pending_cancel", "pending_replace",
+    }
+    active_buy_pairs = {
+        normalize_alpaca_symbol(order.get("symbol"))
+        for order in orders
+        if str(order.get("side") or "").lower() == "buy"
+        and order.get("status") in active_statuses
+    }
+    broker_position_pairs = {
+        normalize_alpaca_symbol(position.get("symbol"))
+        for position in positions if isinstance(position, dict) and position.get("symbol")
+    }
+    for pair in ALLOWED_PAIRS:
+        control = await db.alpaca_paper_position_controls.find_one({"_id": pair})
+        if control:
+            present = pair in broker_position_pairs
+            reconciliation_status = (
+                "active" if present else
+                "pending_entry" if pair in active_buy_pairs else
+                "orphaned"
+            )
+            await db.alpaca_paper_position_controls.update_one(
+                {"_id": pair},
+                {"$set": {
+                    "broker_position_present": present,
+                    "broker_quantity": next(
+                        (str(position.get("qty")) for position in positions
+                         if normalize_alpaca_symbol(position.get("symbol")) == pair),
+                        "0",
+                    ),
+                    "reconciliation_status": reconciliation_status,
+                    "reconciled_at": snapshot["synced_at"],
+                    "manual_review_required": reconciliation_status == "orphaned",
+                }},
+            )
+        elif pair in broker_position_pairs:
+            reconciliation["discrepancies"].append({
+                "type": "missing_protection_control",
+                "pair": pair,
+            })
+            reconciliation["reconciled"] = False
+
+    reconciliation["_id"] = f"reconciliation:{snapshot['synced_at']}"
+    reconciliation["created_at"] = snapshot["synced_at"]
+    reconciliation["provider"] = "alpaca"
+    reconciliation["environment"] = "paper"
+    reconciliation["broker_equity"] = snapshot["account"].get("equity")
+    reconciliation["broker_cash"] = snapshot["account"].get("cash")
+    await db.alpaca_paper_reconciliation.insert_one(reconciliation)
+
     for order in snapshot["orders"]:
         order_doc = {
             "_id": str(order["id"]),
