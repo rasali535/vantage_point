@@ -64,9 +64,12 @@ PR #107 is deployed. The entry pause is enforced by the production worker; posit
 - BTC and ETH's short-duration exits were traced to stale protective state carried into subsequent trades; PR #118 resets that state for future entries.
 - BTC still has an unexplained net quantity of approximately 0.005378033; ETH approximately 0.323428884.
 - Three stale protective-control records remain preserved and flagged for manual review.
-- Gross realized P&L from fills: approximately -$855.64.
-- Recorded crypto fees: approximately $477.75.
-- Fee-adjusted net realized P&L: approximately -$1,333.38.
+- Gross realized P&L on matched fills: approximately -$855.64 (incomplete while BTC/ETH quantities remain unmatched).
+- Recorded fees: approximately $477.75, split into $245.73 charged in crypto assets and $232.02 charged in USD.
+- Matched-fill net P&L is incomplete until all broker quantities reconcile; crypto-denominated fees are not subtracted again from fill cashflow P&L.
+- Fill cashflow P&L after USD fees: approximately -$2,068.86.
+- Broker account P&L versus $100,000 base value: approximately -$2,801.63.
+- The remaining $732.77 account-to-fill-cashflow gap is close to the approximately $735.07 cost basis of unmatched BTC/ETH quantities. This is a diagnostic correlation, not proof of the disposal mechanism.
 - The last portfolio-history point is stale (12 Dec 2026 01:00 UTC); current equity is approximately $1,707.61 below that point. The difference between account equity versus base value and fill-derived net P&L remains unexplained and must be reconciled.
 - Mari advisory is blocked by the exhausted monthly request quota. The circuit breaker prevents repeated HTTP requests until the UTC month resets; no API key or quota was changed.
 
