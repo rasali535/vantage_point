@@ -57,17 +57,20 @@ def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
 
     net_fills = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
     filled_order_counts = {pair: 0 for pair in ALLOWED_PAIRS}
+    filled_orders = []
+    discrepancies = []
     for order in orders:
         if not isinstance(order, dict) or not order.get("symbol"):
             continue
         pair = normalize_alpaca_symbol(order.get("symbol"))
-        if pair not in net_fills:
-            continue
         try:
             filled = Decimal(str(order.get("filled_qty") or "0"))
         except (InvalidOperation, TypeError, ValueError):
             continue
         if not filled.is_finite() or filled <= 0:
+            continue
+        if pair not in net_fills:
+            discrepancies.append({"type": "unsupported_filled_order", "pair": pair})
             continue
         side = str(order.get("side") or "").lower()
         if side == "buy":
@@ -75,11 +78,63 @@ def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
         elif side == "sell":
             net_fills[pair] -= filled
         else:
+            discrepancies.append({"type": "unknown_filled_order_side", "pair": pair})
             continue
         filled_order_counts[pair] += 1
+        filled_orders.append({**order, "_normalized_pair": pair, "_filled_quantity": filled})
+
+    # Independently calculate gross realized P&L using broker order fill prices
+    # and weighted-average long cost. Fees are deliberately excluded.
+    running = {
+        pair: {"quantity": Decimal("0"), "average_cost": Decimal("0")}
+        for pair in ALLOWED_PAIRS
+    }
+    realized_by_pair = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
+    pnl_complete = True
+    filled_orders.sort(key=lambda item: str(
+        item.get("filled_at") or item.get("updated_at") or item.get("submitted_at") or ""
+    ))
+    for order in filled_orders:
+        pair = order["_normalized_pair"]
+        side = str(order.get("side") or "").lower()
+        quantity = order["_filled_quantity"]
+        timestamp = order.get("filled_at") or order.get("updated_at") or order.get("submitted_at")
+        if not timestamp:
+            discrepancies.append({"type": "filled_order_missing_timestamp", "pair": pair})
+            pnl_complete = False
+        try:
+            price = Decimal(str(order.get("filled_avg_price")))
+            if not price.is_finite() or price <= 0:
+                raise InvalidOperation
+        except (InvalidOperation, TypeError, ValueError):
+            discrepancies.append({
+                "type": "filled_order_missing_average_price",
+                "pair": pair,
+                "order_id": str(order.get("id") or ""),
+            })
+            pnl_complete = False
+            continue
+        state = running[pair]
+        if side == "buy":
+            total_cost = state["quantity"] * state["average_cost"] + quantity * price
+            state["quantity"] += quantity
+            state["average_cost"] = total_cost / state["quantity"]
+        elif side == "sell":
+            if quantity > state["quantity"] + Decimal("0.00000001"):
+                discrepancies.append({
+                    "type": "sell_fill_exceeds_prior_buy_fills",
+                    "pair": pair,
+                    "sell_quantity": str(quantity),
+                    "prior_buy_quantity": str(state["quantity"]),
+                })
+                pnl_complete = False
+            matched = min(quantity, state["quantity"])
+            realized_by_pair[pair] += (price - state["average_cost"]) * matched
+            state["quantity"] = max(Decimal("0"), state["quantity"] - quantity)
+            if state["quantity"] == 0:
+                state["average_cost"] = Decimal("0")
 
     rows = []
-    discrepancies = []
     tolerance = Decimal("0.00000001")
     for pair in sorted(ALLOWED_PAIRS):
         broker_qty = broker_positions.get(pair, Decimal("0"))
@@ -108,8 +163,13 @@ def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
         "orders_examined": len(orders),
         "positions_examined": len(positions),
         "items": rows,
+        "gross_realized_pnl_usd": str(sum(realized_by_pair.values(), Decimal("0"))),
+        "gross_realized_pnl_by_pair": {
+            pair: str(value) for pair, value in realized_by_pair.items()
+        },
+        "gross_realized_pnl_complete": pnl_complete,
         "discrepancies": discrepancies,
-        "reconciled": not discrepancies,
+        "reconciled": not discrepancies and pnl_complete,
     }
 
 
