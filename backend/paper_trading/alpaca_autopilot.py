@@ -131,6 +131,25 @@ def _pending_buy_count(snapshot: dict) -> int:
     )
 
 
+def _pending_buy_exposure(snapshot: dict) -> Decimal | None:
+    """Return reserved notional for active BUY orders, or None if it is unknowable."""
+    active = {"new", "accepted", "pending_new", "partially_filled",
+              "pending_cancel", "pending_replace"}
+    total = D("0")
+    for order in snapshot.get("orders", []):
+        if str(order.get("side", "")).lower() != "buy" or order.get("status") not in active:
+            continue
+        if order.get("notional") is not None:
+            total += abs(_dec(order["notional"], "pending order notional"))
+            continue
+        quantity = order.get("qty")
+        price = order.get("limit_price") or order.get("stop_price")
+        if quantity is None or price is None:
+            return None
+        total += abs(_dec(quantity, "pending order quantity") * _dec(price, "pending order price"))
+    return total
+
+
 def _protection_levels(entry: Decimal, control: dict) -> tuple[Decimal, Decimal, Decimal] | None:
     """Rebase the strategy's 1.5R/2R protection to Alpaca's weighted average fill."""
     raw_distance = control.get("stop_distance")
