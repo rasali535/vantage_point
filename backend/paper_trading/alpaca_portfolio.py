@@ -215,7 +215,12 @@ def build_fill_position_reconciliation(
             })
 
     crypto_fee_base_quantity = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
-    total_fees_usd = Decimal("0")
+    base_asset_fee_value_usd = Decimal("0")
+    usd_fee_value_usd = Decimal("0")
+    total_buy_notional = Decimal("0")
+    total_sell_proceeds = Decimal("0")
+    buy_quantity_by_pair = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
+    buy_notional_by_pair = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
     fee_data_complete = activities is None or not filled_trades
     if activities is not None and filled_trades and (crypto_fees or usd_fees):
         fee_data_complete = not any(
@@ -263,14 +268,14 @@ def build_fill_position_reconciliation(
                 fee_price = Decimal(str(fee.get("price")))
                 if fee_price <= 0:
                     raise InvalidOperation
-                total_fees_usd += abs(fee_quantity) * fee_price
+                base_asset_fee_value_usd += abs(fee_quantity) * fee_price
             except (InvalidOperation, TypeError, ValueError):
                 fee_data_complete = False
                 discrepancies.append({"type": "base_asset_fee_missing_price", "pair": pair})
         elif "usd" in description:
             try:
-                fee_amount = abs(Decimal(str(fee.get("qty") or fee.get("net_amount") or "0")))
-                total_fees_usd += fee_amount
+                fee_amount = abs(Decimal(str(fee.get("net_amount") or fee.get("qty") or "0")))
+                usd_fee_value_usd += fee_amount
             except (InvalidOperation, TypeError, ValueError):
                 fee_data_complete = False
                 discrepancies.append({"type": "invalid_usd_crypto_fee", "pair": pair})
@@ -284,7 +289,7 @@ def build_fill_position_reconciliation(
             continue
         try:
             # Negative net_amount is a fee; positive values are rebates.
-            total_fees_usd -= Decimal(str(fee.get("net_amount") or "0"))
+            usd_fee_value_usd -= Decimal(str(fee.get("net_amount") or "0"))
         except (InvalidOperation, TypeError, ValueError):
             fee_data_complete = False
             discrepancies.append({"type": "invalid_usd_fee_activity"})
@@ -318,10 +323,15 @@ def build_fill_position_reconciliation(
             continue
         state = running[pair]
         if side == "buy":
-            total_cost = state["quantity"] * state["average_cost"] + quantity * price
+            fill_notional = quantity * price
+            total_buy_notional += fill_notional
+            buy_quantity_by_pair[pair] += quantity
+            buy_notional_by_pair[pair] += fill_notional
+            total_cost = state["quantity"] * state["average_cost"] + fill_notional
             state["quantity"] += quantity
             state["average_cost"] = total_cost / state["quantity"]
         elif side == "sell":
+            total_sell_proceeds += quantity * price
             if quantity > state["quantity"] + Decimal("0.00000001"):
                 discrepancies.append({
                     "type": "sell_fill_exceeds_prior_buy_fills",
@@ -338,6 +348,7 @@ def build_fill_position_reconciliation(
 
     rows = []
     tolerance = Decimal("0.00000001")
+    position_quantities_reconciled = True
     for pair in sorted(ALLOWED_PAIRS):
         broker_qty = broker_positions.get(pair, Decimal("0"))
         net_qty = net_fills[pair]
@@ -353,8 +364,10 @@ def build_fill_position_reconciliation(
             "broker_position_present": pair in broker_positions,
         })
         if broker_qty is None:
+            position_quantities_reconciled = False
             discrepancies.append({"type": "invalid_broker_position_quantity", "pair": pair})
         elif abs(difference) > tolerance:
+            position_quantities_reconciled = False
             discrepancies.append({
                 "type": "filled_order_quantity_mismatch",
                 "pair": pair,
@@ -398,9 +411,31 @@ def build_fill_position_reconciliation(
         })
 
     gross_realized = sum(realized_by_pair.values(), Decimal("0"))
+    total_fees_usd = base_asset_fee_value_usd + usd_fee_value_usd
     net_realized = gross_realized - total_fees_usd
+    fill_cashflow_gross_pnl = total_sell_proceeds - total_buy_notional
+    fill_cashflow_net_pnl = fill_cashflow_gross_pnl - usd_fee_value_usd
     fee_activity_count = len(crypto_fees) + len(usd_fees)
-    net_pnl_complete = pnl_complete and fee_data_complete
+    net_pnl_complete = pnl_complete and fee_data_complete and position_quantities_reconciled
+    fill_cashflow_pnl_complete = pnl_complete and fee_data_complete
+    unmatched_residual_cost_basis_by_pair = {}
+    for row in rows:
+        pair = row["pair"]
+        try:
+            quantity_difference = Decimal(str(row.get("quantity_difference") or "0"))
+            buy_quantity = buy_quantity_by_pair[pair]
+            if abs(quantity_difference) > tolerance and buy_quantity > 0:
+                average_buy_cost = buy_notional_by_pair[pair] / buy_quantity
+                residual_cost = abs(quantity_difference) * average_buy_cost
+                unmatched_residual_cost_basis_by_pair[pair] = str(
+                    residual_cost.quantize(Decimal("0.00000001"))
+                )
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+    unmatched_residual_cost_basis_usd = sum(
+        (Decimal(value) for value in unmatched_residual_cost_basis_by_pair.values()),
+        Decimal("0"),
+    )
     return {
         "orders_examined": len(orders),
         "positions_examined": len(positions),
@@ -421,7 +456,17 @@ def build_fill_position_reconciliation(
         "crypto_fee_base_quantity_by_pair": {
             pair: str(value) for pair, value in crypto_fee_base_quantity.items()
         },
+        "base_asset_fee_value_usd": str(base_asset_fee_value_usd.quantize(Decimal("0.00000001"))),
+        "usd_fee_value_usd": str(usd_fee_value_usd.quantize(Decimal("0.00000001"))),
         "total_fees_usd": str(total_fees_usd.quantize(Decimal("0.00000001"))),
+        "total_buy_notional_usd": str(total_buy_notional.quantize(Decimal("0.00000001"))),
+        "total_sell_proceeds_usd": str(total_sell_proceeds.quantize(Decimal("0.00000001"))),
+        "fill_cashflow_gross_pnl_usd": str(fill_cashflow_gross_pnl.quantize(Decimal("0.00000001"))),
+        "fill_cashflow_pnl_usd": str(fill_cashflow_net_pnl.quantize(Decimal("0.00000001"))),
+        "fill_cashflow_pnl_complete": fill_cashflow_pnl_complete,
+        "unmatched_residual_cost_basis_by_pair": unmatched_residual_cost_basis_by_pair,
+        "unmatched_residual_cost_basis_usd": str(unmatched_residual_cost_basis_usd.quantize(Decimal("0.00000001"))),
+        "position_quantities_reconciled": position_quantities_reconciled,
         "gross_realized_pnl_usd": str(gross_realized.quantize(Decimal("0.00000001"))),
         "gross_realized_pnl_by_pair": {
             pair: str(value.quantize(Decimal("0.00000001")))
