@@ -761,7 +761,6 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             and order.get("filled_avg_price")
             and order.get("filled_qty")
         ):
-            from decimal import Decimal
             realized = (
                 (Decimal(str(order["filled_avg_price"])) - Decimal(str(average_entry)))
                 * Decimal(str(order["filled_qty"]))
