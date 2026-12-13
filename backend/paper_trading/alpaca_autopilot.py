@@ -202,7 +202,7 @@ async def manage_alpaca_protective_exits(db) -> dict:
     positions = await client.get_positions()
     if not positions:
         return {"status": "ok", "checked": 0, "submitted": 0}
-    orders = await client.get_orders()
+    orders = await client.get_open_orders()
     # Protective decisions must use the same Alpaca quote feed as the broker
     # position, never the unrelated Exness primary feed used for XAU/USD.
     market = AlpacaMarketData()
