@@ -15,6 +15,12 @@ class RalionMariNotConfigured(RuntimeError):
     pass
 
 
+class RalionMariHTTPError(RuntimeError):
+    def __init__(self, status_code: int):
+        self.status_code = int(status_code)
+        super().__init__(f"Ralion Mari returned HTTP {self.status_code}.")
+
+
 class RalionMariClient:
     def __init__(self):
         self.url = os.getenv("RALION_MARI_BASE_URL", DEFAULT_INTELLIGENCE_URL).strip()
@@ -60,7 +66,11 @@ class RalionMariClient:
                 },
                 json=payload,
             )
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                # Preserve only the status code; never log response bodies or credentials.
+                raise RalionMariHTTPError(response.status_code) from exc
             data = response.json()
 
         if not isinstance(data, dict) or data.get("success") is not True:
