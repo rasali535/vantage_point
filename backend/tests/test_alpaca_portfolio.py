@@ -58,8 +58,10 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
     def test_fill_reconciliation_includes_partial_and_cancelled_order_fills(self):
         positions = [{"symbol": "BTCUSD", "qty": "0.5", "side": "long"}]
         orders = [
-            {"symbol": "BTC/USD", "side": "buy", "status": "filled", "filled_qty": "0.8"},
-            {"symbol": "BTC/USD", "side": "sell", "status": "canceled", "filled_qty": "0.3"},
+            {"symbol": "BTC/USD", "side": "buy", "status": "filled", "filled_qty": "0.8",
+             "filled_avg_price": "1.0", "filled_at": "2026-12-01T10:00:00Z"},
+            {"symbol": "BTC/USD", "side": "sell", "status": "canceled", "filled_qty": "0.3",
+             "filled_avg_price": "1.1", "updated_at": "2026-12-01T11:00:00Z"},
         ]
         report = build_fill_position_reconciliation(positions, orders)
         btc = next(item for item in report["items"] if item["pair"] == "BTC/USD")
@@ -96,7 +98,7 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
              "filled_avg_price": "120", "filled_at": "2026-12-01T12:00:00Z"},
         ]
         report = build_fill_position_reconciliation([], orders)
-        self.assertEqual(report["gross_realized_pnl_usd"], "25.0")
+        self.assertEqual(Decimal(report["gross_realized_pnl_usd"]), Decimal("25.0"))
         self.assertTrue(report["gross_realized_pnl_complete"])
         self.assertFalse(report["reconciled"])
 
