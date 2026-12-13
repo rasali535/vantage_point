@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 
 from paper_trading.alpaca_portfolio import (
     build_fill_position_reconciliation, build_portfolio_snapshot,
