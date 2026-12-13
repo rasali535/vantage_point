@@ -16,7 +16,8 @@ Pull request: #107
 5. **Protective exit telemetry was insufficient.** Trailing-stop decisions did not log enough trigger context to diagnose rapid exits. The recovery uses the Alpaca quote provider for Alpaca positions and records the trigger inputs; the momentum/trailing-stop strategy itself is not changed.
 6. **Candle validation checked completion and minimum count, but not freshness or ordering.** The Alpaca H1 endpoint could return fewer than 50 candles even when M15 history was available.
 7. **XAU/USD had no provider fallback.** The router used Exness only, even though a read-only Twelve Data adapter already exists for XAU/USD.
-8. **Mari requests were sent in a burst and failure records omitted HTTP status codes.** The live recovery deployment exposed HTTP 429 responses across all five market requests. The cause is rate limiting, not an authentication or route failure.
+8. **Mari's API key exhausted its monthly request quota.** The connected Ralion Supabase records show 1,003 monthly requests against a 1,000-request limit, with 591 of 1,000 credits used. The Ralion endpoint maps `MARI_API_REQUEST_LIMIT_REACHED` to HTTP 429. This is not a burst-rate or authentication failure. A separate active `MARI AI` key is unused and has the required scopes, but switching keys requires operator approval; its 1,000-request limit would also be exhausted quickly at the current five-markets-per-15-minute cadence.
+9. **The account-history sync exposed a Python local-import scoping bug.** A redundant `from decimal import Decimal` inside the sync function shadowed the module import, causing `UnboundLocalError` when the new history reconciliation referenced `Decimal` earlier in the function.
 
 ## Changes in PR #107
 
@@ -35,8 +36,10 @@ Pull request: #107
 - Aggregates H1 from four complete, contiguous M15 bars when the Alpaca H1 history is insufficient.
 - Adds a read-only Twelve Data fallback for XAU/USD only; crypto remains Alpaca-only.
 - Uses Alpaca market quotes for Alpaca protective exit decisions and logs the stop trigger inputs.
-- Records Mari HTTP status codes without response bodies or secrets.
-- Serializes Mari advisory requests, spaces calls by a configurable interval, and honors HTTP 429 `Retry-After` cooldowns so one scan does not burst five requests at once.
+- Records Mari HTTP status and allowlisted error codes without response bodies or secrets.
+- Serializes Mari advisory requests, spaces calls, honors HTTP 429 `Retry-After`, and opens a circuit breaker until the next UTC month when the API key's monthly request or credit quota is exhausted.
+- Adds broker portfolio-history and TRANS/MISC activity capture to investigate account equity, cash-flow and non-trade asset movements.
+- Removes the local `Decimal` import that shadowed the module import; adds traceback diagnostics and a sync regression test.
 
 ## Production runtime action already taken
 
@@ -48,9 +51,25 @@ The MongoDB `paper_runtime` document for `_id=autopilot` now has:
 - `new_entries_enabled=false`
 - `new_entries_pause_reason=controlled_recovery`
 
-This field is not enforced by the currently deployed build until PR #107 is deployed. The current production code must not be described as paused until deployment is verified.
+PR #107 is deployed. The entry pause is enforced by the production worker; position monitoring, broker reads and protective-exit management remain enabled.
+
+## Production findings after fee-aware reconciliation
+
+- Current Alpaca paper equity/cash: approximately $97,198.37.
+- Broker-reported open positions and exposure: zero.
+- No new orders were submitted during recovery.
+- The fee-aware FILL/CFEE reconciliation cleared XRP's residual quantity.
+- BTC still has an unexplained net quantity of approximately 0.005378033; ETH approximately 0.323428884.
+- Three stale protective-control records remain preserved and flagged for manual review.
+- Gross realized P&L from fills: approximately -$855.64.
+- Recorded crypto fees: approximately $477.75.
+- Fee-adjusted net realized P&L: approximately -$1,333.38.
+- The last portfolio-history point is stale (12 Dec 2026 01:00 UTC); current equity is approximately $1,707.61 below that point. The difference between account equity versus base value and fill-derived net P&L remains unexplained and must be reconciled.
+- Mari advisory is blocked by the exhausted monthly request quota. The circuit breaker prevents repeated HTTP requests until the UTC month resets; no API key or quota was changed.
 
 ## Validation and release gates
+
+PR #107, #113, #114, #115 and #116 have passed their CI checks and were deployed. PR #117 contains the Decimal scoping fix, traceback diagnostics and sync regression test; it must pass CI and deploy before the next reconciliation result is trusted.
 
 PR #107 adds tests for:
 - Explicit opt-in entry permission.
@@ -62,9 +81,13 @@ PR #107 adds tests for:
 - Stale, future-dated, duplicate and out-of-order candles.
 - H1 aggregation from complete M15 candles.
 - XAU/USD read-only fallback.
-- Safe Mari HTTP status diagnostics.
+- Safe Mari HTTP status and quota-code diagnostics.
+- Alpaca activity pagination and fee-aware reconciliation.
+- Portfolio-history and cash-flow summaries.
+- Non-trade asset activity detection.
+- Portfolio sync regression coverage for Decimal scoping.
 
-Release remains blocked until CI passes, Render deploys the merged commit, and a live read-only broker sync produces a durable reconciliation report.
+Release remains blocked until PR #117 passes CI, Render deploys the merged commit, and a live read-only broker sync produces a durable reconciliation report with no unexplained BTC/ETH quantities or stale protective controls.
 
 ## Manual review required
 
@@ -73,10 +96,11 @@ Orphaned protective controls are preserved and flagged for manual review. They m
 ## Restart criteria
 
 New entries must remain disabled until:
-- Broker positions and signed filled quantities reconcile.
+- Broker positions and signed filled quantities reconcile after all CFEE base-asset adjustments.
 - Every open broker position has a valid protective control.
-- No orphaned active protective controls remain unreviewed.
-- Broker cash/equity are read from Alpaca and gross realized P&L is independently computed from order fills.
+- No orphaned protective controls remain unreviewed.
+- Broker cash/equity and portfolio history reconcile; all external cash flows and account-level P&L differences are explained.
+- Gross and fee-adjusted net realized P&L are independently computed from individual fill activities.
 - Risk limits and pending-order exposure tests pass.
 - M15/H1 data passes freshness and ordering checks.
 - Mari HTTP status is understood and advisory-only behavior is preserved.
