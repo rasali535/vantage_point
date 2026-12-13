@@ -9,7 +9,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
-from paper_trading.alpaca_execution import ALLOWED_PAIRS, normalize_alpaca_symbol
+from paper_trading.alpaca_execution import (
+    ALLOWED_PAIRS, is_active_alpaca_order, normalize_alpaca_symbol,
+)
 
 
 ACCOUNT_FIELDS = (
@@ -248,15 +250,11 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         {"_id": "current"}, snapshot, upsert=True
     )
     reconciliation = build_fill_position_reconciliation(positions, orders)
-    active_statuses = {
-        "new", "accepted", "pending_new", "partially_filled",
-        "pending_cancel", "pending_replace",
-    }
     active_buy_pairs = {
         normalize_alpaca_symbol(order.get("symbol"))
         for order in orders
         if str(order.get("side") or "").lower() == "buy"
-        and order.get("status") in active_statuses
+        and is_active_alpaca_order(order)
     }
     broker_position_pairs = {
         normalize_alpaca_symbol(position.get("symbol"))
