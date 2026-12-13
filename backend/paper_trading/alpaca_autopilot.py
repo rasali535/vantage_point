@@ -461,13 +461,22 @@ async def execute_alpaca_momentum_signal(
     stop, target = entry - stop_distance, entry + target_distance
     if stop <= 0 or target <= entry:
         return {"pair": pair, "decision": "HOLD", "reason": "Invalid ATR stop/target geometry."}
-    exposure = sum(
-        (_dec(p.get("market_value", "0"), "position market value") for p in positions if isinstance(p, dict)),
-        D("0"),
+    position_values = [_position_market_value(p) for p in positions if isinstance(p, dict)]
+    if any(value is None for value in position_values):
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Existing broker exposure is incomplete; new entries are paused."}
+    exposure = sum((value for value in position_values if value is not None), D("0"))
+    pending_exposure = _pending_buy_exposure(snapshot)
+    if pending_exposure is None:
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Pending BUY exposure cannot be valued safely; new entries are paused."}
+    configured_gross_exposure_pct = _dec(
+        os.getenv("PAPER_AUTOTRADING_MAX_GROSS_EXPOSURE_PCT", "60"),
+        "exposure limit",
     )
-    exposure_cap = equity * min(D("60"), _dec(os.getenv("PAPER_AUTOTRADING_MAX_GROSS_EXPOSURE_PCT", "60"), "exposure limit")) / 100
+    if configured_gross_exposure_pct <= 0:
+        return {"pair": pair, "decision": "BLOCKED", "reason": "Configured gross exposure limit must be positive."}
+    exposure_cap = equity * min(D("60"), configured_gross_exposure_pct) / 100
     position_cap = position_cap_value
-    headroom = exposure_cap - exposure
+    headroom = exposure_cap - exposure - pending_exposure
     budget = min(cash * D("0.995"), position_cap, headroom)
     risk_budget = equity * policy.max_trade_risk_pct / 100
     risk_qty = risk_budget / stop_distance
