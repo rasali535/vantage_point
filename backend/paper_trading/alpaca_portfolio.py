@@ -753,6 +753,11 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             "account_vs_fill_cashflow_pnl_difference_usd"
         ),
         "fill_cashflow_pnl_usd": reconciliation.get("fill_cashflow_pnl_usd"),
+        "fill_cashflow_pnl_complete": reconciliation.get("fill_cashflow_pnl_complete"),
+        "base_asset_fee_value_usd": reconciliation.get("base_asset_fee_value_usd"),
+        "usd_fee_value_usd": reconciliation.get("usd_fee_value_usd"),
+        "total_fees_usd": reconciliation.get("total_fees_usd"),
+        "net_realized_pnl_complete": reconciliation.get("net_realized_pnl_complete"),
         "unmatched_residual_cost_basis_usd": reconciliation.get(
             "unmatched_residual_cost_basis_usd"
         ),
