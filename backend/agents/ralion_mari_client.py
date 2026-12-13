@@ -3,6 +3,7 @@
 Mari output is untrusted research text. Callers may display it as context only;
 it must never be parsed into or applied to a trade action or risk parameter.
 """
+import asyncio
 import os
 
 import httpx
@@ -16,8 +17,9 @@ class RalionMariNotConfigured(RuntimeError):
 
 
 class RalionMariHTTPError(RuntimeError):
-    def __init__(self, status_code: int):
+    def __init__(self, status_code: int, retry_after_seconds: float | None = None):
         self.status_code = int(status_code)
+        self.retry_after_seconds = retry_after_seconds
         super().__init__(f"Ralion Mari returned HTTP {self.status_code}.")
 
 
@@ -30,6 +32,14 @@ class RalionMariClient:
         except (TypeError, ValueError):
             configured_timeout = 15.0
         self.timeout = min(25.0, max(5.0, configured_timeout))
+        try:
+            configured_interval = float(os.getenv("RALION_MARI_MIN_REQUEST_INTERVAL_SECONDS", "30"))
+        except (TypeError, ValueError):
+            configured_interval = 30.0
+        self.min_request_interval_seconds = min(120.0, max(0.0, configured_interval))
+        self._request_lock = asyncio.Lock()
+        self._last_request_at = 0.0
+        self._cooldown_until = 0.0
 
     @property
     def configured(self) -> bool:
@@ -57,21 +67,44 @@ class RalionMariClient:
             f"Performance context: {performance}"
         )
         payload = {"query": prompt, "responseFormat": "json"}
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(
-                self.url,
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
+        async with self._request_lock:
+            loop = asyncio.get_running_loop()
+            now = loop.time()
+            next_allowed = max(
+                self._cooldown_until,
+                self._last_request_at + self.min_request_interval_seconds,
             )
-            try:
-                response.raise_for_status()
-            except httpx.HTTPStatusError as exc:
-                # Preserve only the status code; never log response bodies or credentials.
-                raise RalionMariHTTPError(response.status_code) from exc
-            data = response.json()
+            wait_seconds = max(0.0, next_allowed - now)
+            if wait_seconds:
+                await asyncio.sleep(wait_seconds)
+
+            self._last_request_at = loop.time()
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.post(
+                    self.url,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                )
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as exc:
+                    retry_after = None
+                    if response.status_code == 429:
+                        try:
+                            retry_after = max(1.0, float(response.headers.get("Retry-After", "60")))
+                        except (TypeError, ValueError):
+                            retry_after = 60.0
+                        self._cooldown_until = max(
+                            self._cooldown_until, loop.time() + retry_after
+                        )
+                    # Preserve only status and retry delay; never log response bodies or credentials.
+                    raise RalionMariHTTPError(
+                        response.status_code, retry_after_seconds=retry_after
+                    ) from exc
+                data = response.json()
 
         if not isinstance(data, dict) or data.get("success") is not True:
             raise RuntimeError("Ralion Mari returned an unsuccessful response.")
