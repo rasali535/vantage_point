@@ -229,6 +229,18 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
     reconciliation["broker_equity"] = snapshot["account"].get("equity")
     reconciliation["broker_cash"] = snapshot["account"].get("cash")
     await db.alpaca_paper_reconciliation.insert_one(reconciliation)
+    snapshot["reconciliation"] = {
+        "reconciled": reconciliation["reconciled"],
+        "orders_examined": reconciliation["orders_examined"],
+        "positions_examined": reconciliation["positions_examined"],
+        "discrepancy_count": len(reconciliation["discrepancies"]),
+        "discrepancies": reconciliation["discrepancies"],
+        "checked_at": snapshot["synced_at"],
+    }
+    await db.alpaca_paper_portfolio.update_one(
+        {"_id": "current"},
+        {"$set": {"reconciliation": snapshot["reconciliation"]}},
+    )
 
     for order in snapshot["orders"]:
         order_doc = {
