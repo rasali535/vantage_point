@@ -691,6 +691,7 @@ async def run_autopilot_cycle(db=None) -> dict:
     # The worker remains enabled for reconciliation and protective monitoring.
     # New entries require an explicit operator-controlled runtime opt-in.
     new_entries_enabled = _new_entries_enabled(state)
+    broker_snapshot = None
     broker_reconciliation = {"status": "not_configured", "reconciled": None}
     if os.getenv("ALPACA_EXECUTION_ENABLED", "false").lower() == "true":
         try:
@@ -986,8 +987,17 @@ async def run_autopilot_cycle(db=None) -> dict:
                     })
                     continue
                 if pair in ALLOWED_PAIRS:
+                    if broker_snapshot is None:
+                        results.append({
+                            "pair": pair,
+                            "decision": "BLOCKED",
+                            "reason": "Broker reconciliation is unavailable; new Alpaca entries are blocked.",
+                            "timeframe": "15m+1h",
+                        })
+                        continue
                     results.append(await execute_alpaca_momentum_signal(
-                        db, pair, ticker, candles_15m, candles_1h
+                        db, pair, ticker, candles_15m, candles_1h,
+                        portfolio_snapshot=broker_snapshot,
                     ))
                     continue
                 account = await _get_account(db)
