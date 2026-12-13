@@ -113,6 +113,66 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
             for item in report["discrepancies"]
         ))
 
+    def test_base_asset_crypto_fee_reconciles_gross_buy_to_net_broker_position(self):
+        positions = [{"symbol": "BTC/USD", "qty": "0.9975", "side": "long"}]
+        orders = [{
+            "symbol": "BTC/USD", "side": "buy", "status": "filled",
+            "filled_qty": "1", "filled_avg_price": "100",
+        }]
+        activities = {
+            "fills": [{
+                "symbol": "BTCUSD", "side": "buy", "qty": "1",
+                "price": "100", "transaction_time": "2026-12-10T10:00:00Z",
+            }],
+            "crypto_fees": [{
+                "symbol": "BTCUSD", "qty": "-0.0025", "price": "100",
+                "description": "Coin Pair Transaction Fee (Non USD)",
+            }],
+            "fees": [],
+            "errors": {},
+        }
+
+        report = build_fill_position_reconciliation(positions, orders, activities)
+
+        btc = next(item for item in report["items"] if item["pair"] == "BTC/USD")
+        self.assertEqual(btc["gross_filled_quantity"], "1")
+        self.assertEqual(btc["base_asset_fee_quantity"], "-0.0025")
+        self.assertEqual(btc["net_filled_quantity"], "0.9975")
+        self.assertEqual(report["total_fees_usd"], "0.25000000")
+        self.assertTrue(report["fee_data_complete"])
+        self.assertTrue(report["reconciled"])
+
+    def test_usd_crypto_fee_and_usd_fee_are_included_in_net_realized_pnl(self):
+        positions = []
+        orders = [
+            {"symbol": "ETH/USD", "side": "buy", "status": "filled",
+             "filled_qty": "1", "filled_avg_price": "100"},
+            {"symbol": "ETH/USD", "side": "sell", "status": "filled",
+             "filled_qty": "1", "filled_avg_price": "110"},
+        ]
+        activities = {
+            "fills": [
+                {"symbol": "ETHUSD", "side": "buy", "qty": "1", "price": "100",
+                 "transaction_time": "2026-12-10T10:00:00Z"},
+                {"symbol": "ETHUSD", "side": "sell", "qty": "1", "price": "110",
+                 "transaction_time": "2026-12-10T11:00:00Z"},
+            ],
+            "crypto_fees": [{
+                "symbol": "ETHUSD", "qty": "-0.275", "price": "110",
+                "description": "Coin Pair Transaction Fee (USD)",
+            }],
+            "fees": [{"net_amount": "-0.10"}],
+            "errors": {},
+        }
+
+        report = build_fill_position_reconciliation(positions, orders, activities)
+
+        self.assertEqual(report["gross_realized_pnl_usd"], "10.00000000")
+        self.assertEqual(report["total_fees_usd"], "0.37500000")
+        self.assertEqual(report["net_realized_pnl_usd"], "9.62500000")
+        self.assertTrue(report["net_realized_pnl_complete"])
+        self.assertTrue(report["reconciled"])
+
 
 if __name__ == "__main__":
     unittest.main()
