@@ -43,10 +43,13 @@ def _pick(source: dict, fields: tuple[str, ...]) -> dict:
 def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
     """Compare signed cumulative filled quantities with Alpaca's actual positions."""
     broker_positions = {}
+    unsupported_positions = []
     for position in positions:
         if not isinstance(position, dict) or not position.get("symbol"):
             continue
         pair = normalize_alpaca_symbol(position.get("symbol"))
+        if pair not in ALLOWED_PAIRS:
+            unsupported_positions.append(pair)
         try:
             quantity = Decimal(str(position.get("qty") or "0"))
         except (InvalidOperation, TypeError, ValueError):
@@ -58,7 +61,10 @@ def build_fill_position_reconciliation(positions: list, orders: list) -> dict:
     net_fills = {pair: Decimal("0") for pair in ALLOWED_PAIRS}
     filled_order_counts = {pair: 0 for pair in ALLOWED_PAIRS}
     filled_orders = []
-    discrepancies = []
+    discrepancies = [
+        {"type": "unsupported_broker_position", "pair": pair}
+        for pair in unsupported_positions
+    ]
     for order in orders:
         if not isinstance(order, dict) or not order.get("symbol"):
             continue
@@ -217,7 +223,8 @@ def build_portfolio_snapshot(
             }),
         },
         "limitations": [
-            "Orders are the most recent API sample, not a complete historical ledger.",
+            "Order history is fetched in 500-order pages and fails closed beyond the 10,000-order pagination safety limit.",
+            "Filled quantities and average prices are order-level aggregates, not individual execution activity rows.",
             "This snapshot is read-only and does not represent a strategy execution cycle.",
         ],
     }
@@ -309,6 +316,9 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "positions_examined": reconciliation["positions_examined"],
         "discrepancy_count": len(reconciliation["discrepancies"]),
         "discrepancies": reconciliation["discrepancies"],
+        "gross_realized_pnl_usd": reconciliation["gross_realized_pnl_usd"],
+        "gross_realized_pnl_complete": reconciliation["gross_realized_pnl_complete"],
+        "gross_realized_pnl_by_pair": reconciliation["gross_realized_pnl_by_pair"],
         "checked_at": snapshot["synced_at"],
     }
     await db.alpaca_paper_portfolio.update_one(
