@@ -1,6 +1,8 @@
 import unittest
 
-from paper_trading.alpaca_portfolio import build_portfolio_snapshot
+from paper_trading.alpaca_portfolio import (
+    build_fill_position_reconciliation, build_portfolio_snapshot,
+)
 
 
 class AlpacaPortfolioSnapshotTests(unittest.TestCase):
@@ -52,6 +54,37 @@ class AlpacaPortfolioSnapshotTests(unittest.TestCase):
         ]
         result = build_portfolio_snapshot(self.account, [], orders)
         self.assertEqual(result["counts"]["open_orders"], 2)
+
+    def test_fill_reconciliation_includes_partial_and_cancelled_order_fills(self):
+        positions = [{"symbol": "BTCUSD", "qty": "0.5", "side": "long"}]
+        orders = [
+            {"symbol": "BTC/USD", "side": "buy", "status": "filled", "filled_qty": "0.8"},
+            {"symbol": "BTC/USD", "side": "sell", "status": "canceled", "filled_qty": "0.3"},
+        ]
+        report = build_fill_position_reconciliation(positions, orders)
+        btc = next(item for item in report["items"] if item["pair"] == "BTC/USD")
+        self.assertEqual(btc["net_filled_quantity"], "0.5")
+        self.assertTrue(report["reconciled"])
+
+    def test_open_fill_without_broker_position_is_flagged(self):
+        orders = [
+            {"symbol": "ETH/USD", "side": "buy", "status": "filled", "filled_qty": "2"},
+        ]
+        report = build_fill_position_reconciliation([], orders)
+        self.assertFalse(report["reconciled"])
+        self.assertTrue(any(
+            item["type"] == "filled_order_quantity_mismatch" and item["pair"] == "ETH/USD"
+            for item in report["discrepancies"]
+        ))
+
+    def test_broker_position_without_matching_fill_history_is_flagged(self):
+        positions = [{"symbol": "XRP/USD", "qty": "10", "side": "long"}]
+        report = build_fill_position_reconciliation(positions, [])
+        self.assertFalse(report["reconciled"])
+        self.assertTrue(any(
+            item["type"] == "filled_order_quantity_mismatch" and item["pair"] == "XRP/USD"
+            for item in report["discrepancies"]
+        ))
 
 
 if __name__ == "__main__":
