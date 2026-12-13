@@ -619,20 +619,49 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
                 portfolio_history_summary.get("net_cashflow_usd") or "0"
             ))
             account_total_pnl = broker_equity - base_value - external_cashflow
-            fill_net_pnl = Decimal(str(reconciliation.get("net_realized_pnl_usd") or "0"))
-            pnl_difference = account_total_pnl - fill_net_pnl
+            matched_fill_net_pnl = Decimal(str(
+                reconciliation.get("net_realized_pnl_usd") or "0"
+            ))
+            fill_cashflow_pnl = Decimal(str(
+                reconciliation.get("fill_cashflow_pnl_usd") or "0"
+            ))
+            cashflow_pnl_difference = account_total_pnl - fill_cashflow_pnl
+            matched_pnl_difference = account_total_pnl - matched_fill_net_pnl
             reconciliation["account_total_pnl_vs_base_usd"] = str(
                 account_total_pnl.quantize(Decimal("0.00000001"))
             )
             reconciliation["account_vs_fill_net_pnl_difference_usd"] = str(
-                pnl_difference.quantize(Decimal("0.00000001"))
+                matched_pnl_difference.quantize(Decimal("0.00000001"))
             )
-            if abs(pnl_difference) > Decimal("1.00"):
+            reconciliation["account_vs_fill_cashflow_pnl_difference_usd"] = str(
+                cashflow_pnl_difference.quantize(Decimal("0.00000001"))
+            )
+            residual_cost_basis = Decimal(str(
+                reconciliation.get("unmatched_residual_cost_basis_usd") or "0"
+            ))
+            reconciliation.setdefault("diagnostic_findings", [])
+            if (
+                residual_cost_basis > 0
+                and abs(abs(cashflow_pnl_difference) - residual_cost_basis) <= Decimal("5.00")
+            ):
+                reconciliation["diagnostic_findings"].append({
+                    "type": "account_pnl_gap_close_to_unmatched_residual_cost_basis",
+                    "account_vs_fill_cashflow_gap_usd": str(cashflow_pnl_difference),
+                    "unmatched_residual_cost_basis_usd": str(residual_cost_basis),
+                    "absolute_difference_usd": str(
+                        abs(abs(cashflow_pnl_difference) - residual_cost_basis)
+                    ),
+                    "note": "Diagnostic correlation only; does not prove how the broker residual was removed.",
+                })
+            if (
+                reconciliation.get("fill_cashflow_pnl_complete")
+                and abs(cashflow_pnl_difference) > Decimal("1.00")
+            ):
                 reconciliation["discrepancies"].append({
-                    "type": "account_equity_vs_fill_net_pnl_mismatch",
+                    "type": "account_equity_vs_fill_cashflow_pnl_mismatch",
                     "account_total_pnl_usd": str(account_total_pnl),
-                    "fill_net_realized_pnl_usd": str(fill_net_pnl),
-                    "difference_usd": str(pnl_difference),
+                    "fill_cashflow_pnl_usd": str(fill_cashflow_pnl),
+                    "difference_usd": str(cashflow_pnl_difference),
                 })
                 reconciliation["reconciled"] = False
         except (InvalidOperation, TypeError, ValueError, OverflowError):
@@ -720,6 +749,14 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "account_vs_fill_net_pnl_difference_usd": reconciliation.get(
             "account_vs_fill_net_pnl_difference_usd"
         ),
+        "account_vs_fill_cashflow_pnl_difference_usd": reconciliation.get(
+            "account_vs_fill_cashflow_pnl_difference_usd"
+        ),
+        "fill_cashflow_pnl_usd": reconciliation.get("fill_cashflow_pnl_usd"),
+        "unmatched_residual_cost_basis_usd": reconciliation.get(
+            "unmatched_residual_cost_basis_usd"
+        ),
+        "diagnostic_findings": reconciliation.get("diagnostic_findings", []),
         "checked_at": snapshot["synced_at"],
     }
     await db.alpaca_paper_portfolio.update_one(
