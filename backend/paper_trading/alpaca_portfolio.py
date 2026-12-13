@@ -639,6 +639,13 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         ("TRANS", "transfers"), ("MISC", "miscellaneous"),
     ):
         for activity in activities[key]:
+            actual_activity_type = str(
+                activity.get("activity_type") or activity_type
+            ).upper()
+            # MISC is an alias that can include CFEE/FEE entries already stored
+            # from their dedicated endpoints. Avoid overwriting those records.
+            if activity_type == "MISC" and actual_activity_type in {"CFEE", "FEE"}:
+                continue
             activity_id = activity.get("id")
             if not activity_id:
                 continue
