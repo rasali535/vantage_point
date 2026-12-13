@@ -68,6 +68,11 @@ def _enabled_by_operator() -> bool:
     return os.getenv("PAPER_AUTOTRADING_ALLOWED", "true").lower() == "true"
 
 
+def _new_entries_enabled(runtime_state: dict | None) -> bool:
+    """New entries are opt-in; missing/legacy runtime fields remain safely paused."""
+    return isinstance(runtime_state, dict) and runtime_state.get("new_entries_enabled") is True
+
+
 def _active_risk_policy() -> RiskPolicy:
     """Return configured operator RiskPolicy from environment, with safe defaults for autonomous paper trading."""
     policy = RiskPolicy.from_env()
@@ -685,7 +690,7 @@ async def run_autopilot_cycle(db=None) -> dict:
         return {"status": "stopped"}
     # The worker remains enabled for reconciliation and protective monitoring.
     # New entries require an explicit operator-controlled runtime opt-in.
-    new_entries_enabled = state.get("new_entries_enabled") is True
+    new_entries_enabled = _new_entries_enabled(state)
     broker_reconciliation = {"status": "not_configured", "reconciled": None}
     if os.getenv("ALPACA_EXECUTION_ENABLED", "false").lower() == "true":
         try:
