@@ -77,6 +77,25 @@ class TradingSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(decision["approved"])
         self.assertFalse(decision["execution_enabled"])
 
+    def test_risk_engine_rejects_maximum_drawdown_limit(self):
+        policy = RiskPolicy(
+            max_trade_risk_pct=Decimal("0.5"),
+            max_daily_loss_pct=Decimal("2"),
+            max_drawdown_pct=Decimal("5"),
+            max_open_positions=5,
+            max_leverage=Decimal("1"),
+            require_stop_loss=True,
+        )
+        proposal = OrderProposal(
+            pair="BTC/USD", side="BUY", quantity=Decimal("0.1"),
+            entry_price=Decimal("50000"), equity=Decimal("10000"),
+            stop_loss_price=Decimal("49500"), daily_loss_pct=Decimal("0.2"),
+            drawdown_pct=Decimal("5"), open_positions=0,
+        )
+        decision = DeterministicRiskEngine(policy=policy).evaluate(proposal)
+        self.assertFalse(decision["approved"])
+        self.assertIn("Maximum drawdown limit has been reached.", decision["reasons"])
+
     def test_risk_engine_rejects_daily_loss_limit_breach(self):
         policy = RiskPolicy(
             max_trade_risk_pct=Decimal("0.5"),
