@@ -10,7 +10,11 @@ class RoutedPaperMarketDataTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.exness = MagicMock()
         self.exness.supports_pair.return_value = True
-        self.exness.get_ticker = AsyncMock(return_value={"source": "exness", "last": 2000})
+        from datetime import datetime, timezone
+        self.exness.get_ticker = AsyncMock(return_value={
+            "source": "exness", "last": 2000,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        })
         self.exness.get_ohlc = AsyncMock(return_value=[{"close": 2000}])
         self.alpaca = MagicMock()
         self.alpaca.supports_pair.side_effect = lambda pair: pair in {"BTC/USD", "AAPL/USD"}
@@ -57,6 +61,12 @@ class RoutedPaperMarketDataTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["fallback_from"], "exness")
         self.twelve_data.get_ticker.assert_awaited_once_with("XAU/USD")
         self.alpaca.get_ticker.assert_not_awaited()
+
+    async def test_gold_falls_back_when_exness_quote_is_stale(self):
+        self.exness.get_ticker.return_value["timestamp"] = "2020-01-01T00:00:00Z"
+        result = await self.router.get_ticker("XAU/USD")
+        self.assertEqual(result["source"], "twelve_data_fallback")
+        self.twelve_data.get_ticker.assert_awaited_once_with("XAU/USD")
 
     async def test_gold_candle_fallback_is_read_only(self):
         self.exness.get_ohlc.side_effect = RuntimeError("Exness unavailable")
