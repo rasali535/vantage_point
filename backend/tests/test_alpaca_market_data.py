@@ -1,5 +1,6 @@
 import os
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 from markets.providers.alpaca_market_data import AlpacaMarketData, AlpacaMarketDataError
@@ -19,6 +20,16 @@ def bars(start: int, count: int) -> list[dict]:
     return [
         {"t": f"2026-12-01T{(start + i) % 24:02d}:00:00Z",
          "o": 100, "h": 102, "l": 99, "c": 101, "v": 10}
+        for i in range(count)
+    ]
+
+def bars_15m(count: int) -> list[dict]:
+    start = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+    return [
+        {
+            "t": (start + timedelta(minutes=15 * i)).isoformat().replace("+00:00", "Z"),
+            "o": 100, "h": 102, "l": 99, "c": 101, "v": 10,
+        }
         for i in range(count)
     ]
 
@@ -54,6 +65,33 @@ class AlpacaMarketDataHistoryTests(unittest.IsolatedAsyncioTestCase):
         })
 
         with self.assertRaisesRegex(AlpacaMarketDataError, "repeated a pagination token"):
+            await market.get_ohlc("BTC/USD", interval=60)
+
+    async def test_short_h1_history_falls_back_to_complete_m15_aggregation(self):
+        with patch.dict(os.environ, VALID_ENV, clear=True):
+            market = AlpacaMarketData()
+        market._get = AsyncMock(side_effect=[
+            {"bars": {"BTC/USD": bars(0, 15)}, "next_page_token": None},
+            {"bars": {"BTC/USD": bars_15m(200)}, "next_page_token": None},
+        ])
+
+        candles = await market.get_ohlc("BTC/USD", interval=60)
+
+        self.assertEqual(len(candles), 50)
+        self.assertTrue(all(item["source"] == "alpaca_m15_aggregated_h1" for item in candles))
+        self.assertEqual(market._get.await_count, 2)
+        self.assertEqual(market._get.await_args_list[1].args[1]["timeframe"], "15Min")
+
+    async def test_m15_aggregation_discards_incomplete_hours(self):
+        with patch.dict(os.environ, VALID_ENV, clear=True):
+            market = AlpacaMarketData()
+        incomplete = bars_15m(199)
+        market._get = AsyncMock(side_effect=[
+            {"bars": {"BTC/USD": bars(0, 15)}, "next_page_token": None},
+            {"bars": {"BTC/USD": incomplete}, "next_page_token": None},
+        ])
+
+        with self.assertRaisesRegex(AlpacaMarketDataError, "complete H1 candles aggregated"):
             await market.get_ohlc("BTC/USD", interval=60)
 
 
