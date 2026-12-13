@@ -44,8 +44,9 @@ async def collect_market_advisory(*, db, scan_id: str, pair: str, ticker: dict,
         return {"pair": pair, "attempted": True, "status": "available"}
     except Exception as exc:
         logger.warning(
-            "ralion_mari_market_advisory_failed scan_id=%s pair=%s error=%s status_code=%s",
+            "ralion_mari_market_advisory_failed scan_id=%s pair=%s error=%s status_code=%s retry_after_seconds=%s",
             scan_id, pair, type(exc).__name__, getattr(exc, "status_code", None),
+            getattr(exc, "retry_after_seconds", None),
         )
         try:
             await db.mari_advisories.update_one(
