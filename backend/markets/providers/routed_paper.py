@@ -1,8 +1,7 @@
 """Strict symbol-aware market-data routing for paper trading.
 
-XAU/USD is served by Exness only. All enabled non-gold instruments are served
-by Alpaca only. Provider failures are propagated; there is no cross-provider
-fallback.
+XAU/USD uses Exness first with a read-only Twelve Data fallback. Crypto remains
+Alpaca-only; no cross-provider execution routing is permitted.
 """
 from __future__ import annotations
 
