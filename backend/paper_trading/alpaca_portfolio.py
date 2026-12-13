@@ -295,14 +295,6 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             })
             reconciliation["reconciled"] = False
 
-    for pair in broker_position_pairs:
-        if pair not in ALLOWED_PAIRS:
-            reconciliation["discrepancies"].append({
-                "type": "unsupported_broker_position",
-                "pair": pair,
-            })
-            reconciliation["reconciled"] = False
-
     reconciliation["_id"] = f"reconciliation:{snapshot['synced_at']}"
     reconciliation["created_at"] = snapshot["synced_at"]
     reconciliation["provider"] = "alpaca"
