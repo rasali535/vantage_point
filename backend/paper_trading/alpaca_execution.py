@@ -17,6 +17,16 @@ import httpx
 PAPER_URL = "https://paper-api.alpaca.markets"
 ALLOWED_PAIRS = frozenset({"BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"})
 
+TERMINAL_ORDER_STATUSES = frozenset({
+    "filled", "canceled", "cancelled", "expired", "rejected", "replaced",
+})
+
+
+def is_active_alpaca_order(order: dict) -> bool:
+    """Unknown/non-terminal broker statuses are treated as active for risk purposes."""
+    status = str(order.get("status") or "").strip().lower()
+    return bool(status) and status not in TERMINAL_ORDER_STATUSES
+
 
 def normalize_alpaca_symbol(symbol: str) -> str:
     """Normalize broker symbols (BTCUSD) and strategy pairs (BTC/USD)."""
