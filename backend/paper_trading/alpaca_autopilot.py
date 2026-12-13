@@ -17,6 +17,7 @@ from paper_trading.alpaca_execution import (
     AlpacaPaperExecutionClient, _client_order_id, normalize_alpaca_symbol,
 )
 from paper_trading.alpaca_portfolio import sync_alpaca_paper_portfolio
+from markets.providers.alpaca_market_data import AlpacaMarketData
 from paper_trading.momentum_strategy import evaluate_momentum
 from paper_trading.reentry import reentry_cooldown_remaining
 from risk.engine import DeterministicRiskEngine, OrderProposal, RiskPolicy
@@ -202,7 +203,9 @@ async def manage_alpaca_protective_exits(db) -> dict:
     if not positions:
         return {"status": "ok", "checked": 0, "submitted": 0}
     orders = await client.get_orders()
-    from paper_trading.autopilot import _market
+    # Protective decisions must use the same Alpaca quote feed as the broker
+    # position, never the unrelated Exness primary feed used for XAU/USD.
+    market = AlpacaMarketData()
     checked = 0
     submitted = 0
     now = datetime.now(timezone.utc)
@@ -219,7 +222,7 @@ async def manage_alpaca_protective_exits(db) -> dict:
             continue
         checked += 1
         try:
-            ticker = await _market.get_ticker(pair)
+            ticker = await market.get_ticker(pair)
             mark = _dec(ticker.get("last") or ticker.get("bid") or ticker.get("ask"), "protective mark")
             entry = _dec(position.get("avg_entry_price"), "average entry price")
             quantity = _dec(position.get("qty_available") or position.get("qty"), "available position quantity")
@@ -270,6 +273,10 @@ async def manage_alpaca_protective_exits(db) -> dict:
                 "take_profit" if target is not None and mark >= target else None
             )
             if reason:
+                logger.warning(
+                    "alpaca_protective_trigger pair=%s reason=%s mark=%s entry=%s hard_stop=%s trailing_stop=%s high_water=%s",
+                    pair, reason, mark, entry, stop, trailing, high_water,
+                )
                 client_id = _client_order_id(
                     f"vp-protect:{pair}:{reason}:{control.get('entry_order_id') or control.get('entry_client_order_id')}:{bucket}"
                 )
