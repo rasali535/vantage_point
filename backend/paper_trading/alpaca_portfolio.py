@@ -221,13 +221,20 @@ def build_fill_position_reconciliation(
         fee_data_complete = not any(
             fee_type in activity_errors for fee_type in ("CFEE", "FEE")
         )
-    for fee_type in ("CFEE", "FEE", "TRANS", "MISC"):
+    for fee_type in ("CFEE", "FEE"):
         if fee_type in activity_errors:
             fee_data_complete = False
             discrepancies.append({
                 "type": "account_activity_fetch_failed",
                 "activity_type": fee_type,
                 "error_type": activity_errors[fee_type],
+            })
+    for activity_type in ("TRANS", "MISC"):
+        if activity_type in activity_errors:
+            discrepancies.append({
+                "type": "account_activity_fetch_failed",
+                "activity_type": activity_type,
+                "error_type": activity_errors[activity_type],
             })
     if activities is not None and filled_trades and not (crypto_fees or usd_fees):
         fee_data_complete = False
