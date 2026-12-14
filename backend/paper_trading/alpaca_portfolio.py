@@ -583,31 +583,43 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
                 reconciliation["reconciled"] = False
 
             if not history_is_stale:
-                base_value = Decimal(str(portfolio_history_summary.get("base_value")))
-                external_cashflow = Decimal(str(
-                    portfolio_history_summary.get("net_cashflow_usd") or "0"
-                ))
-                account_total_pnl = broker_equity - base_value - external_cashflow
-                fill_net_pnl = Decimal(str(reconciliation.get("net_realized_pnl_usd") or "0"))
-                pnl_difference = account_total_pnl - fill_net_pnl
-                reconciliation["account_total_pnl_vs_base_usd"] = str(
-                    account_total_pnl.quantize(Decimal("0.00000001"))
-                )
-                reconciliation["account_vs_fill_net_pnl_difference_usd"] = str(
-                    pnl_difference.quantize(Decimal("0.00000001"))
-                )
-                if abs(pnl_difference) > Decimal("1.00"):
-                    reconciliation["discrepancies"].append({
-                        "type": "account_equity_vs_fill_net_pnl_mismatch",
-                        "account_total_pnl_usd": str(account_total_pnl),
-                        "fill_net_realized_pnl_usd": str(fill_net_pnl),
-                        "difference_usd": str(pnl_difference),
-                    })
-                    reconciliation["reconciled"] = False
+                cashflow_errors = [
+                    activity_type for activity_type in ("TRANS", "MISC")
+                    if activity_type in activities["errors"]
+                ]
+                if cashflow_errors:
+                    reconciliation["account_pnl_comparison_skipped"] = (
+                        "cashflow_activity_fetch_incomplete"
+                    )
+                else:
+                    # The 1D intraday history base_value is the day's opening
+                    # equity, not the account's inception funding. Derive
+                    # lifetime account P&L from broker equity less all recorded
+                    # non-trade cash funding/withdrawal activity instead.
+                    external_cashflow = Decimal(str(
+                        reconciliation.get("non_trade_cashflow_usd") or "0"
+                    ))
+                    account_total_pnl = broker_equity - external_cashflow
+                    fill_net_pnl = Decimal(str(reconciliation.get("net_realized_pnl_usd") or "0"))
+                    pnl_difference = account_total_pnl - fill_net_pnl
+                    reconciliation["account_total_pnl_vs_base_usd"] = str(
+                        account_total_pnl.quantize(Decimal("0.00000001"))
+                    )
+                    reconciliation["account_vs_fill_net_pnl_difference_usd"] = str(
+                        pnl_difference.quantize(Decimal("0.00000001"))
+                    )
+                    if abs(pnl_difference) > Decimal("1.00"):
+                        reconciliation["discrepancies"].append({
+                            "type": "account_equity_vs_fill_net_pnl_mismatch",
+                            "account_total_pnl_usd": str(account_total_pnl),
+                            "fill_net_realized_pnl_usd": str(fill_net_pnl),
+                            "difference_usd": str(pnl_difference),
+                        })
+                        reconciliation["reconciled"] = False
             else:
-                # A stale history base cannot be compared to current broker
+                # A stale history sample cannot be compared to current broker
                 # equity. Keep the stale-history discrepancy, but don't create
-                # a second misleading P&L mismatch from the same stale sample.
+                # a second P&L mismatch from the same stale sample.
                 reconciliation["account_pnl_comparison_skipped"] = "portfolio_history_stale"
         except (InvalidOperation, TypeError, ValueError, OverflowError):
             reconciliation["discrepancies"].append({

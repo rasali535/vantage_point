@@ -341,6 +341,12 @@ class AlpacaPortfolioSyncTests(unittest.IsolatedAsyncioTestCase):
                 return []
 
             async def get_account_activities(self, activity_type):
+                if activity_type == "MISC":
+                    return [{
+                        "activity_type": "JNLC",
+                        "net_amount": "1000",
+                        "currency": "USD",
+                    }]
                 return []
 
             async def get_portfolio_history(self):
