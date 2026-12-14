@@ -563,6 +563,16 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         {"_id": "current"}, snapshot, upsert=True
     )
     reconciliation = build_fill_position_reconciliation(positions, orders, activities)
+    if position_lookup_results:
+        reconciliation["individual_position_lookup"] = position_lookup_results
+        for pair, result in position_lookup_results.items():
+            if result.get("status") == "error":
+                reconciliation["discrepancies"].append({
+                    "type": "individual_position_lookup_failed",
+                    "pair": pair,
+                    "error_type": result.get("error_type"),
+                })
+                reconciliation["reconciled"] = False
     reconciliation["account_id"] = current_account_id
     if prior_account_id and current_account_id and str(prior_account_id) != str(current_account_id):
         reconciliation["discrepancies"].append({
