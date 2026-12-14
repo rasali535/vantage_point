@@ -460,6 +460,89 @@ class AlpacaPortfolioSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updates["BTC/USD"]["reconciliation_status"], "orphaned")
         self.assertTrue(updates["BTC/USD"]["manual_review_required"])
 
+    async def test_sync_uses_individual_position_lookup_when_list_omits_filled_pair(self):
+        def collection(find_side_effect=None):
+            return SimpleNamespace(
+                replace_one=AsyncMock(),
+                update_one=AsyncMock(),
+                insert_one=AsyncMock(),
+                find_one=AsyncMock(side_effect=find_side_effect) if find_side_effect else AsyncMock(return_value=None),
+            )
+
+        db = SimpleNamespace(
+            alpaca_paper_portfolio=collection(),
+            alpaca_paper_reconciliation=collection(),
+            alpaca_paper_position_controls=collection(
+                lambda query: {"_id": query["_id"]} if query["_id"] == "BTC/USD" else None
+            ),
+            alpaca_paper_activities=collection(),
+            alpaca_paper_portfolio_history=collection(),
+            alpaca_paper_orders=collection(),
+            alpaca_paper_ledger=collection(),
+        )
+
+        class FakeClient:
+            async def get_account(self):
+                return {
+                    "status": "ACTIVE", "currency": "USD",
+                    "cash": "900", "equity": "1000",
+                    "crypto_status": "ACTIVE",
+                }
+
+            async def get_positions(self):
+                return []
+
+            async def get_position(self, pair):
+                self.looked_up_pair = pair
+                return {"symbol": "BTC/USD", "qty": "0.1", "side": "long"}
+
+            async def get_orders(self):
+                return []
+
+            async def get_account_activities(self, activity_type):
+                if activity_type == "FILL":
+                    return [{
+                        "symbol": "BTCUSD", "side": "buy", "qty": "0.1",
+                        "price": "100", "transaction_time": "2026-12-14T13:00:00Z",
+                        "order_id": "btc-buy-1",
+                    }]
+                if activity_type == "CFEE":
+                    return [{
+                        "description": "Coin Pair Transaction Fee (USD)",
+                        "net_amount": "0",
+                    }]
+                if activity_type == "MISC":
+                    return [{
+                        "activity_type": "JNLC", "net_amount": "1000",
+                        "currency": "USD",
+                    }]
+                return []
+
+            async def get_portfolio_history(self):
+                return {
+                    "base_value": "1000",
+                    "equity": ["1000"],
+                    "profit_loss": ["0"],
+                    "profit_loss_pct": ["0"],
+                    "timestamp": [datetime.now(timezone.utc).timestamp()],
+                    "cashflow": {},
+                }
+
+        client = FakeClient()
+        snapshot = await sync_alpaca_paper_portfolio(
+            db, client, synced_at=datetime.now(timezone.utc).isoformat()
+        )
+
+        self.assertEqual(client.looked_up_pair, "BTC/USD")
+        self.assertEqual(snapshot["counts"]["positions"], 1)
+        self.assertEqual(
+            snapshot["reconciliation"]["individual_position_lookup"]["BTC/USD"]["status"],
+            "found",
+        )
+        self.assertNotIn("filled_order_quantity_mismatch", {
+            item["type"] for item in snapshot["reconciliation"]["discrepancies"]
+        })
+
     async def test_sync_uses_module_decimal_without_local_scope_error(self):
         def collection():
             return SimpleNamespace(
