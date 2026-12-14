@@ -695,6 +695,10 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "account_vs_fill_net_pnl_difference_usd": reconciliation.get(
             "account_vs_fill_net_pnl_difference_usd"
         ),
+        "account_pnl_comparison_skipped": reconciliation.get(
+            "account_pnl_comparison_skipped"
+        ),
+        "account_id": current_account_id,
         "checked_at": snapshot["synced_at"],
     }
     await db.alpaca_paper_portfolio.update_one(
