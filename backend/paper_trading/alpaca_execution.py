@@ -206,7 +206,12 @@ class AlpacaPaperExecutionClient:
             "GET",
             "/v2/account/portfolio/history",
             params={
-                "period": "all",
+                # A one-day, one-minute continuous series keeps the last equity
+                # point close to the read-only account snapshot. Daily "all"
+                # history can lag by multiple days and must not be compared to
+                # current cash/equity as if it were a live mark.
+                "period": "1D",
+                "timeframe": "1Min",
                 "intraday_reporting": "continuous",
                 "pnl_reset": "no_reset",
             },
