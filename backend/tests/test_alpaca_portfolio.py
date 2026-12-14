@@ -377,6 +377,89 @@ class AlpacaPortfolioSyncTests(unittest.IsolatedAsyncioTestCase):
             item["type"] for item in reconciliation["discrepancies"]
         })
 
+    async def test_flat_filled_history_archives_control_but_unmatched_fill_stays_orphaned(self):
+        def collection(find_side_effect=None):
+            return SimpleNamespace(
+                replace_one=AsyncMock(),
+                update_one=AsyncMock(),
+                insert_one=AsyncMock(),
+                find_one=AsyncMock(side_effect=find_side_effect) if find_side_effect else AsyncMock(return_value=None),
+            )
+
+        def find_control(query):
+            return {"_id": query["_id"]} if query["_id"] in {"XRP/USD", "BTC/USD"} else None
+
+        db = SimpleNamespace(
+            alpaca_paper_portfolio=collection(),
+            alpaca_paper_reconciliation=collection(),
+            alpaca_paper_position_controls=collection(find_control),
+            alpaca_paper_activities=collection(),
+            alpaca_paper_portfolio_history=collection(),
+            alpaca_paper_orders=collection(),
+            alpaca_paper_ledger=collection(),
+        )
+
+        class FakeClient:
+            async def get_account(self):
+                return {
+                    "status": "ACTIVE", "currency": "USD",
+                    "cash": "1000", "equity": "1000",
+                    "crypto_status": "ACTIVE",
+                }
+
+            async def get_positions(self):
+                return []
+
+            async def get_orders(self):
+                return []
+
+            async def get_account_activities(self, activity_type):
+                if activity_type == "FILL":
+                    return [
+                        {
+                            "symbol": "XRPUSD", "side": "buy", "qty": "10",
+                            "price": "1", "transaction_time": "2026-12-10T10:00:00Z",
+                        },
+                        {
+                            "symbol": "XRPUSD", "side": "sell", "qty": "10",
+                            "price": "1", "transaction_time": "2026-12-10T11:00:00Z",
+                        },
+                        {
+                            "symbol": "BTCUSD", "side": "buy", "qty": "0.1",
+                            "price": "100", "transaction_time": "2026-12-10T12:00:00Z",
+                        },
+                    ]
+                if activity_type == "MISC":
+                    return [{
+                        "activity_type": "JNLC", "net_amount": "1000",
+                        "currency": "USD",
+                    }]
+                return []
+
+            async def get_portfolio_history(self):
+                return {
+                    "base_value": "1000",
+                    "equity": ["1000"],
+                    "profit_loss": ["0"],
+                    "profit_loss_pct": ["0"],
+                    "timestamp": [datetime.now(timezone.utc).timestamp()],
+                    "cashflow": {},
+                }
+
+        await sync_alpaca_paper_portfolio(
+            db, FakeClient(), synced_at=datetime.now(timezone.utc).isoformat()
+        )
+
+        updates = {
+            call.args[0]["_id"]: call.args[1]["$set"]
+            for call in db.alpaca_paper_position_controls.update_one.await_args_list
+        }
+        self.assertEqual(updates["XRP/USD"]["reconciliation_status"], "closed_no_position")
+        self.assertFalse(updates["XRP/USD"]["manual_review_required"])
+        self.assertIn("archived_at", updates["XRP/USD"])
+        self.assertEqual(updates["BTC/USD"]["reconciliation_status"], "orphaned")
+        self.assertTrue(updates["BTC/USD"]["manual_review_required"])
+
     async def test_sync_uses_module_decimal_without_local_scope_error(self):
         def collection():
             return SimpleNamespace(
