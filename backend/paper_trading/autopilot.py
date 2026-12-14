@@ -851,6 +851,7 @@ async def run_autopilot_cycle(db=None) -> dict:
             except (TypeError, ValueError):
                 mari_quota_active = True
             if not mari_quota_active:
+                mari_quota_until = None
                 await db.paper_runtime.update_one(
                     {"_id": "autopilot"},
                     {"$unset": {
