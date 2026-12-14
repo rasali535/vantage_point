@@ -592,26 +592,34 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
                         "cashflow_activity_fetch_incomplete"
                     )
                 else:
-                    # The 1D intraday history base_value is the day's opening
-                    # equity, not the account's inception funding. Derive
-                    # lifetime account P&L from broker equity less all recorded
-                    # non-trade cash funding/withdrawal activity instead.
+                    # Compare fill-derived P&L with the fresh portfolio-history
+                    # equity series. Alpaca's 1D base_value is a daily opening
+                    # value, while the account endpoint's equity is checked
+                    # separately against the latest history equity above.
                     external_cashflow = Decimal(str(
                         reconciliation.get("non_trade_cashflow_usd") or "0"
                     ))
-                    account_total_pnl = broker_equity - external_cashflow
+                    history_total_pnl = history_equity - external_cashflow
                     fill_net_pnl = Decimal(str(reconciliation.get("net_realized_pnl_usd") or "0"))
-                    pnl_difference = account_total_pnl - fill_net_pnl
-                    reconciliation["account_total_pnl_vs_base_usd"] = str(
-                        account_total_pnl.quantize(Decimal("0.00000001"))
+                    pnl_difference = history_total_pnl - fill_net_pnl
+                    reconciliation["portfolio_history_total_pnl_usd"] = str(
+                        history_total_pnl.quantize(Decimal("0.00000001"))
                     )
-                    reconciliation["account_vs_fill_net_pnl_difference_usd"] = str(
+                    reconciliation["portfolio_history_vs_fill_net_pnl_difference_usd"] = str(
                         pnl_difference.quantize(Decimal("0.00000001"))
+                    )
+                    # Preserve legacy fields for existing readers, but source
+                    # them from the history-vs-fills comparison, not account equity.
+                    reconciliation["account_total_pnl_vs_base_usd"] = (
+                        reconciliation["portfolio_history_total_pnl_usd"]
+                    )
+                    reconciliation["account_vs_fill_net_pnl_difference_usd"] = (
+                        reconciliation["portfolio_history_vs_fill_net_pnl_difference_usd"]
                     )
                     if abs(pnl_difference) > Decimal("1.00"):
                         reconciliation["discrepancies"].append({
-                            "type": "account_equity_vs_fill_net_pnl_mismatch",
-                            "account_total_pnl_usd": str(account_total_pnl),
+                            "type": "portfolio_history_vs_fill_net_pnl_mismatch",
+                            "portfolio_history_total_pnl_usd": str(history_total_pnl),
                             "fill_net_realized_pnl_usd": str(fill_net_pnl),
                             "difference_usd": str(pnl_difference),
                         })
@@ -706,6 +714,12 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "account_total_pnl_vs_base_usd": reconciliation.get("account_total_pnl_vs_base_usd"),
         "account_vs_fill_net_pnl_difference_usd": reconciliation.get(
             "account_vs_fill_net_pnl_difference_usd"
+        ),
+        "portfolio_history_total_pnl_usd": reconciliation.get(
+            "portfolio_history_total_pnl_usd"
+        ),
+        "portfolio_history_vs_fill_net_pnl_difference_usd": reconciliation.get(
+            "portfolio_history_vs_fill_net_pnl_difference_usd"
         ),
         "account_pnl_comparison_skipped": reconciliation.get(
             "account_pnl_comparison_skipped"

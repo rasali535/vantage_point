@@ -307,6 +307,76 @@ class AlpacaPortfolioSyncTests(unittest.IsolatedAsyncioTestCase):
             item["type"] for item in reconciliation["discrepancies"]
         })
 
+    async def test_fill_pnl_compares_to_history_equity_not_daily_account_cash(self):
+        def collection():
+            return SimpleNamespace(
+                replace_one=AsyncMock(),
+                update_one=AsyncMock(),
+                insert_one=AsyncMock(),
+                find_one=AsyncMock(return_value=None),
+            )
+
+        db = SimpleNamespace(
+            alpaca_paper_portfolio=collection(),
+            alpaca_paper_reconciliation=collection(),
+            alpaca_paper_position_controls=collection(),
+            alpaca_paper_activities=collection(),
+            alpaca_paper_portfolio_history=collection(),
+            alpaca_paper_orders=collection(),
+            alpaca_paper_ledger=collection(),
+        )
+
+        class FakeClient:
+            async def get_account(self):
+                return {
+                    "status": "ACTIVE", "currency": "USD",
+                    "cash": "900", "equity": "900",
+                    "crypto_status": "ACTIVE",
+                }
+
+            async def get_positions(self):
+                return []
+
+            async def get_orders(self):
+                return []
+
+            async def get_account_activities(self, activity_type):
+                if activity_type == "MISC":
+                    return [{
+                        "activity_type": "JNLC",
+                        "net_amount": "1000",
+                        "currency": "USD",
+                    }]
+                return []
+
+            async def get_portfolio_history(self):
+                return {
+                    "base_value": "1000",
+                    "equity": ["1000"],
+                    "profit_loss": ["0"],
+                    "profit_loss_pct": ["0"],
+                    "timestamp": [datetime.now(timezone.utc).timestamp()],
+                    "cashflow": {},
+                }
+
+        snapshot = await sync_alpaca_paper_portfolio(
+            db, FakeClient(), synced_at=datetime.now(timezone.utc).isoformat()
+        )
+
+        reconciliation = snapshot["reconciliation"]
+        self.assertFalse(reconciliation["reconciled"])
+        self.assertEqual(reconciliation["portfolio_history_total_pnl_usd"], "0E-8")
+        self.assertEqual(
+            reconciliation["portfolio_history_vs_fill_net_pnl_difference_usd"],
+            "0E-8",
+        )
+        self.assertIn("portfolio_history_equity_mismatch", {
+            item["type"] for item in reconciliation["discrepancies"]
+        })
+        self.assertNotIn("portfolio_history_vs_fill_net_pnl_mismatch", {
+            item["type"] for item in reconciliation["discrepancies"]
+        })
+
     async def test_sync_uses_module_decimal_without_local_scope_error(self):
         def collection():
             return SimpleNamespace(
