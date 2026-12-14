@@ -836,17 +836,47 @@ async def run_autopilot_cycle(db=None) -> dict:
             os.getenv("RALION_MARI_ADVISORY_ENABLED", "false").lower() == "true"
             and ralion_mari_client.configured
         )
-        mari_sem = asyncio.Semaphore(4)
+        # Persist monthly quota exhaustion so a Render restart cannot reset the
+        # in-memory breaker and resume requests before the UTC quota window.
+        mari_quota_active = False
+        mari_quota_until = state.get("mari_quota_exhausted_until")
+        if mari_quota_until:
+            try:
+                parsed_quota_until = datetime.fromisoformat(
+                    str(mari_quota_until).replace("Z", "+00:00")
+                )
+                if parsed_quota_until.tzinfo is None:
+                    parsed_quota_until = parsed_quota_until.replace(tzinfo=timezone.utc)
+                mari_quota_active = parsed_quota_until > _utcnow()
+            except (TypeError, ValueError):
+                mari_quota_active = True
+            if not mari_quota_active:
+                await db.paper_runtime.update_one(
+                    {"_id": "autopilot"},
+                    {"$unset": {
+                        "mari_quota_exhausted_until": "",
+                        "mari_quota_exhausted_code": "",
+                        "mari_quota_last_seen_at": "",
+                    }},
+                )
+        mari_sem = asyncio.Semaphore(1)
 
         async def _advise_market(item):
+            nonlocal mari_quota_active
             pair, ticker, candles_15m, candles_1h, errors = item
             if errors or ticker is None or candles_15m is None or candles_1h is None:
                 return {"pair": pair, "status": "skipped", "attempted": False}
             if not mari_enabled:
                 return {"pair": pair, "status": "disabled", "attempted": False}
+            if mari_quota_active or ralion_mari_client.quota_exhausted:
+                return {"pair": pair, "status": "skipped_quota_exhausted", "attempted": False}
             signal = evaluate_momentum(candles_15m, candles_1h)
             try:
                 async with mari_sem:
+                    # Check again after acquiring the single-flight lock: the
+                    # preceding market may have opened the monthly quota breaker.
+                    if mari_quota_active or ralion_mari_client.quota_exhausted:
+                        return {"pair": pair, "status": "skipped_quota_exhausted", "attempted": False}
                     note = await ralion_mari_client.analyse(
                         pair=pair,
                         ticker={k: ticker.get(k) for k in ("bid", "ask", "last", "timestamp", "source")},
@@ -877,17 +907,45 @@ async def run_autopilot_cycle(db=None) -> dict:
                 )
                 return {"pair": pair, "status": "available", "attempted": True}
             except Exception as exc:
-                logger.warning(
-                    "ralion_mari_market_advisory_failed pair=%s error_type=%s status_code=%s error_code=%s retry_after_seconds=%s",
-                    pair, type(exc).__name__, getattr(exc, "status_code", None),
-                    getattr(exc, "error_code", None), getattr(exc, "retry_after_seconds", None),
-                )
+                error_code = getattr(exc, "error_code", None)
+                quota_error = error_code in {
+                    "MARI_API_REQUEST_LIMIT_REACHED",
+                    "MARI_API_CREDIT_LIMIT_REACHED",
+                }
+                status = "failed"
+                if quota_error:
+                    mari_quota_active = True
+                    reset_at = ralion_mari_client.quota_reset_at
+                    if reset_at is None:
+                        retry_after = max(1.0, float(getattr(exc, "retry_after_seconds", 60) or 60))
+                        reset_at = _utcnow() + timedelta(seconds=retry_after)
+                    reset_at_iso = reset_at.astimezone(timezone.utc).isoformat()
+                    await db.paper_runtime.update_one(
+                        {"_id": "autopilot"},
+                        {"$set": {
+                            "mari_quota_exhausted_until": reset_at_iso,
+                            "mari_quota_exhausted_code": error_code,
+                            "mari_quota_last_seen_at": _utcnow().isoformat(),
+                        }},
+                    )
+                    status = "quota_exhausted"
+                    logger.info(
+                        "ralion_mari_quota_circuit_open until=%s code=%s",
+                        reset_at_iso, error_code,
+                    )
+                else:
+                    logger.warning(
+                        "ralion_mari_market_advisory_failed pair=%s error_type=%s status_code=%s error_code=%s",
+                        pair, type(exc).__name__, getattr(exc, "status_code", None), error_code,
+                    )
                 record = {
                     "_id": f"{mari_scan_id}:{pair.replace('/', '_')}",
                     "scan_id": mari_scan_id, "pair": pair,
-                    "timestamp": _utcnow().isoformat(), "status": "failed",
+                    "timestamp": _utcnow().isoformat(), "status": status,
                     "error_type": type(exc).__name__,
                     "error_status_code": getattr(exc, "status_code", None),
+                    "error_code": error_code if quota_error else None,
+                    "quota_reset_at": reset_at_iso if quota_error else None,
                     "advisory_only": True,
                     "decision_authority": False, "execution_mode": "paper",
                 }
@@ -900,7 +958,7 @@ async def run_autopilot_cycle(db=None) -> dict:
                 except Exception as persist_exc:
                     logger.warning("ralion_mari_failure_persist_failed pair=%s error_type=%s",
                                    pair, type(persist_exc).__name__)
-                return {"pair": pair, "status": "failed", "attempted": True}
+                return {"pair": pair, "status": status, "attempted": True}
 
         mari_results = await asyncio.gather(*(_advise_market(item) for item in loaded))
         mari_coverage = {
@@ -911,6 +969,13 @@ async def run_autopilot_cycle(db=None) -> dict:
             "available": sum(1 for item in mari_results if item.get("status") == "available"),
             "failed": sum(1 for item in mari_results if item.get("status") == "failed"),
             "skipped": sum(1 for item in mari_results if not item.get("attempted")),
+            "quota_exhausted": sum(1 for item in mari_results if item.get("status") in {
+                "quota_exhausted", "skipped_quota_exhausted",
+            }),
+            "quota_reset_at": (
+                ralion_mari_client.quota_reset_at.isoformat()
+                if ralion_mari_client.quota_exhausted else mari_quota_until
+            ),
             "advisory_only": True, "decision_authority": False,
             "markets": mari_results,
         }
