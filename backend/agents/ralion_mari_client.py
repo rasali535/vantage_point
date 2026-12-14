@@ -52,6 +52,21 @@ class RalionMariClient:
     def configured(self) -> bool:
         return bool(self.url and self.api_key)
 
+    @property
+    def quota_exhausted(self) -> bool:
+        """True while a monthly quota/credit circuit breaker is active."""
+        if not self._quota_exhausted_code or not self._quota_reset_at:
+            return False
+        if datetime.now(timezone.utc) >= self._quota_reset_at:
+            self._quota_exhausted_code = None
+            self._quota_reset_at = None
+            return False
+        return True
+
+    @property
+    def quota_reset_at(self) -> datetime | None:
+        return self._quota_reset_at if self.quota_exhausted else None
+
     async def analyse(self, *, pair: str, ticker: dict, market: dict,
                       technical: dict, risk: dict, deterministic_proposal: dict,
                       performance: dict) -> str:
