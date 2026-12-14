@@ -510,6 +510,41 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             activities[key] = await client.get_account_activities(activity_type)
         except Exception as exc:
             activities["errors"][activity_type] = type(exc).__name__
+
+    # Cross-check fill-derived holdings omitted by the collection endpoint
+    # through Alpaca's individual-position endpoint. This is read-only.
+    position_lookup_results = {}
+    if hasattr(client, "get_position"):
+        preliminary = build_fill_position_reconciliation([], orders, activities)
+        known_position_pairs = {
+            normalize_alpaca_symbol(position.get("symbol"))
+            for position in positions if isinstance(position, dict) and position.get("symbol")
+        }
+        for item in preliminary.get("items", []):
+            pair = item.get("pair")
+            if not pair or pair in known_position_pairs:
+                continue
+            try:
+                net_quantity = Decimal(str(item.get("net_filled_quantity") or "0"))
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+            if abs(net_quantity) <= Decimal("0.00000001"):
+                continue
+            try:
+                individual_position = await client.get_position(pair)
+            except Exception as exc:
+                position_lookup_results[pair] = {
+                    "status": "error",
+                    "error_type": type(exc).__name__,
+                }
+            else:
+                if individual_position:
+                    positions.append(individual_position)
+                    known_position_pairs.add(pair)
+                    position_lookup_results[pair] = {"status": "found"}
+                else:
+                    position_lookup_results[pair] = {"status": "confirmed_absent"}
+
     portfolio_history = None
     portfolio_history_error = None
     try:
