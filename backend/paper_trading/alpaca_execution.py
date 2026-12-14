@@ -129,6 +129,22 @@ class AlpacaPaperExecutionClient:
             raise AlpacaExecutionError("Alpaca positions response was invalid.")
         return result
 
+    async def get_position(self, symbol: str) -> dict | None:
+        """Read one allowlisted crypto position when the collection endpoint omits it."""
+        pair = normalize_alpaca_symbol(symbol)
+        if pair not in ALLOWED_PAIRS:
+            raise AlpacaExecutionError("Unsupported Alpaca position symbol.")
+        encoded_symbol = quote(pair, safe="")
+        try:
+            result = await self._request("GET", f"/v2/positions/{encoded_symbol}")
+        except AlpacaExecutionError as exc:
+            if "HTTP 404" in str(exc):
+                return None
+            raise
+        if not isinstance(result, dict):
+            raise AlpacaExecutionError("Alpaca individual position response was invalid.")
+        return result
+
     async def get_open_orders(self) -> list:
         """Fetch only active orders for the 10-second protective monitor."""
         result = await self._request(
