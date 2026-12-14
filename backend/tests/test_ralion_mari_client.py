@@ -118,6 +118,21 @@ class RalionMariClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(first.exception.retry_after_seconds, 0)
         self.assertEqual(FakeAsyncClient.calls, 1)
 
+    async def test_monthly_quota_breaker_exposes_state_and_clears_after_reset(self):
+        from datetime import datetime, timedelta, timezone
+
+        client = RalionMariClient()
+        client._quota_exhausted_code = "MARI_API_REQUEST_LIMIT_REACHED"
+        client._quota_reset_at = datetime.now(timezone.utc) + timedelta(hours=1)
+
+        self.assertTrue(client.quota_exhausted)
+        self.assertIsNotNone(client.quota_reset_at)
+
+        client._quota_reset_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.assertFalse(client.quota_exhausted)
+        self.assertIsNone(client.quota_reset_at)
+        self.assertIsNone(client._quota_exhausted_code)
+
     async def test_client_paces_requests_and_obeys_retry_after(self):
         import httpx
         from agents.ralion_mari_client import RalionMariHTTPError

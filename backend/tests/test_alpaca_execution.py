@@ -115,7 +115,8 @@ class AlpacaExecutionAsyncSafetyTests(unittest.IsolatedAsyncioTestCase):
         call = client._request.await_args
         self.assertEqual(call.args[1], "/v2/account/portfolio/history")
         self.assertEqual(call.kwargs["params"], {
-            "period": "all",
+            "period": "1D",
+            "timeframe": "1Min",
             "intraday_reporting": "continuous",
             "pnl_reset": "no_reset",
         })

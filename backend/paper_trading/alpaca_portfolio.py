@@ -15,7 +15,9 @@ from paper_trading.alpaca_execution import (
 
 
 ACCOUNT_FIELDS = (
-    "status", "currency", "cash", "portfolio_value", "equity",
+    # Persist the broker account identity with every snapshot. This lets the
+    # reconciler detect a paper-key/account switch instead of mixing histories.
+    "id", "status", "currency", "cash", "portfolio_value", "equity",
     "last_equity", "buying_power", "regt_buying_power",
     "daytrading_buying_power", "non_marginable_buying_power",
     "initial_margin", "maintenance_margin", "long_market_value",
@@ -490,7 +492,10 @@ def build_portfolio_snapshot(
 
 async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = None) -> dict:
     """Fetch broker state, fills and fees; persist a complete audit snapshot."""
+    prior_snapshot = await db.alpaca_paper_portfolio.find_one({"_id": "current"}) or {}
+    prior_account_id = (prior_snapshot.get("account") or {}).get("id")
     account = await client.get_account()
+    current_account_id = account.get("id")
     positions = await client.get_positions()
     orders = await client.get_orders()
     activities = {
@@ -523,6 +528,14 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         {"_id": "current"}, snapshot, upsert=True
     )
     reconciliation = build_fill_position_reconciliation(positions, orders, activities)
+    reconciliation["account_id"] = current_account_id
+    if prior_account_id and current_account_id and str(prior_account_id) != str(current_account_id):
+        reconciliation["discrepancies"].append({
+            "type": "alpaca_account_identity_changed",
+            "previous_account_id": str(prior_account_id),
+            "current_account_id": str(current_account_id),
+        })
+        reconciliation["reconciled"] = False
     reconciliation["portfolio_history"] = portfolio_history_summary
     reconciliation["portfolio_history_error"] = portfolio_history_error
     if portfolio_history_error:
@@ -569,27 +582,33 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
                 })
                 reconciliation["reconciled"] = False
 
-            base_value = Decimal(str(portfolio_history_summary.get("base_value")))
-            external_cashflow = Decimal(str(
-                portfolio_history_summary.get("net_cashflow_usd") or "0"
-            ))
-            account_total_pnl = broker_equity - base_value - external_cashflow
-            fill_net_pnl = Decimal(str(reconciliation.get("net_realized_pnl_usd") or "0"))
-            pnl_difference = account_total_pnl - fill_net_pnl
-            reconciliation["account_total_pnl_vs_base_usd"] = str(
-                account_total_pnl.quantize(Decimal("0.00000001"))
-            )
-            reconciliation["account_vs_fill_net_pnl_difference_usd"] = str(
-                pnl_difference.quantize(Decimal("0.00000001"))
-            )
-            if abs(pnl_difference) > Decimal("1.00"):
-                reconciliation["discrepancies"].append({
-                    "type": "account_equity_vs_fill_net_pnl_mismatch",
-                    "account_total_pnl_usd": str(account_total_pnl),
-                    "fill_net_realized_pnl_usd": str(fill_net_pnl),
-                    "difference_usd": str(pnl_difference),
-                })
-                reconciliation["reconciled"] = False
+            if not history_is_stale:
+                base_value = Decimal(str(portfolio_history_summary.get("base_value")))
+                external_cashflow = Decimal(str(
+                    portfolio_history_summary.get("net_cashflow_usd") or "0"
+                ))
+                account_total_pnl = broker_equity - base_value - external_cashflow
+                fill_net_pnl = Decimal(str(reconciliation.get("net_realized_pnl_usd") or "0"))
+                pnl_difference = account_total_pnl - fill_net_pnl
+                reconciliation["account_total_pnl_vs_base_usd"] = str(
+                    account_total_pnl.quantize(Decimal("0.00000001"))
+                )
+                reconciliation["account_vs_fill_net_pnl_difference_usd"] = str(
+                    pnl_difference.quantize(Decimal("0.00000001"))
+                )
+                if abs(pnl_difference) > Decimal("1.00"):
+                    reconciliation["discrepancies"].append({
+                        "type": "account_equity_vs_fill_net_pnl_mismatch",
+                        "account_total_pnl_usd": str(account_total_pnl),
+                        "fill_net_realized_pnl_usd": str(fill_net_pnl),
+                        "difference_usd": str(pnl_difference),
+                    })
+                    reconciliation["reconciled"] = False
+            else:
+                # A stale history base cannot be compared to current broker
+                # equity. Keep the stale-history discrepancy, but don't create
+                # a second misleading P&L mismatch from the same stale sample.
+                reconciliation["account_pnl_comparison_skipped"] = "portfolio_history_stale"
         except (InvalidOperation, TypeError, ValueError, OverflowError):
             reconciliation["discrepancies"].append({
                 "type": "portfolio_history_equity_unavailable",
@@ -644,6 +663,7 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
     reconciliation["activity_fetch_errors"] = activities["errors"]
     reconciliation["_id"] = f"reconciliation:{snapshot['synced_at']}"
     reconciliation["created_at"] = snapshot["synced_at"]
+    reconciliation["account_id"] = current_account_id
     reconciliation["provider"] = "alpaca"
     reconciliation["environment"] = "paper"
     reconciliation["broker_equity"] = snapshot["account"].get("equity")
@@ -675,6 +695,10 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "account_vs_fill_net_pnl_difference_usd": reconciliation.get(
             "account_vs_fill_net_pnl_difference_usd"
         ),
+        "account_pnl_comparison_skipped": reconciliation.get(
+            "account_pnl_comparison_skipped"
+        ),
+        "account_id": current_account_id,
         "checked_at": snapshot["synced_at"],
     }
     await db.alpaca_paper_portfolio.update_one(
