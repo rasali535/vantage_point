@@ -510,6 +510,41 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             activities[key] = await client.get_account_activities(activity_type)
         except Exception as exc:
             activities["errors"][activity_type] = type(exc).__name__
+
+    # Cross-check fill-derived holdings omitted by the collection endpoint
+    # through Alpaca's individual-position endpoint. This is read-only.
+    position_lookup_results = {}
+    if hasattr(client, "get_position"):
+        preliminary = build_fill_position_reconciliation([], orders, activities)
+        known_position_pairs = {
+            normalize_alpaca_symbol(position.get("symbol"))
+            for position in positions if isinstance(position, dict) and position.get("symbol")
+        }
+        for item in preliminary.get("items", []):
+            pair = item.get("pair")
+            if not pair or pair in known_position_pairs:
+                continue
+            try:
+                net_quantity = Decimal(str(item.get("net_filled_quantity") or "0"))
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+            if abs(net_quantity) <= Decimal("0.00000001"):
+                continue
+            try:
+                individual_position = await client.get_position(pair)
+            except Exception as exc:
+                position_lookup_results[pair] = {
+                    "status": "error",
+                    "error_type": type(exc).__name__,
+                }
+            else:
+                if individual_position:
+                    positions.append(individual_position)
+                    known_position_pairs.add(pair)
+                    position_lookup_results[pair] = {"status": "found"}
+                else:
+                    position_lookup_results[pair] = {"status": "confirmed_absent"}
+
     portfolio_history = None
     portfolio_history_error = None
     try:
@@ -528,6 +563,16 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         {"_id": "current"}, snapshot, upsert=True
     )
     reconciliation = build_fill_position_reconciliation(positions, orders, activities)
+    if position_lookup_results:
+        reconciliation["individual_position_lookup"] = position_lookup_results
+        for pair, result in position_lookup_results.items():
+            if result.get("status") == "error":
+                reconciliation["discrepancies"].append({
+                    "type": "individual_position_lookup_failed",
+                    "pair": pair,
+                    "error_type": result.get("error_type"),
+                })
+                reconciliation["reconciled"] = False
     reconciliation["account_id"] = current_account_id
     if prior_account_id and current_account_id and str(prior_account_id) != str(current_account_id):
         reconciliation["discrepancies"].append({
@@ -745,6 +790,7 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
             "account_pnl_comparison_skipped"
         ),
         "account_id": current_account_id,
+        "individual_position_lookup": reconciliation.get("individual_position_lookup", {}),
         "checked_at": snapshot["synced_at"],
     }
     await db.alpaca_paper_portfolio.update_one(

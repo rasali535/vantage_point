@@ -121,6 +121,43 @@ class AlpacaExecutionAsyncSafetyTests(unittest.IsolatedAsyncioTestCase):
             "pnl_reset": "no_reset",
         })
 
+    async def test_individual_crypto_position_lookup_encodes_symbol(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+        expected = {"symbol": "BTC/USD", "qty": "0.1"}
+        client._request = AsyncMock(return_value=expected)
+
+        result = await client.get_position("BTC/USD")
+
+        self.assertEqual(result, expected)
+        self.assertEqual(
+            client._request.await_args.args[1],
+            "/v2/positions/BTC%2FUSD",
+        )
+
+    async def test_individual_crypto_position_404_is_confirmed_absent(self):
+        with patch.dict(os.environ, {
+            "ALPACA_PAPER_ONLY": "true",
+            "ALPACA_LIVE_ENABLED": "false",
+            "ALPACA_EXECUTION_ENABLED": "true",
+            "ALPACA_BASE_URL": "https://paper-api.alpaca.markets",
+            "ALPACA_API_KEY": "paper-key",
+            "ALPACA_API_SECRET": "paper-secret",
+        }):
+            client = AlpacaPaperExecutionClient()
+        client._request = AsyncMock(
+            side_effect=AlpacaExecutionError("Alpaca paper API returned HTTP 404.")
+        )
+
+        self.assertIsNone(await client.get_position("BTC/USD"))
+
     async def test_account_activities_reject_unsupported_type(self):
         with patch.dict(os.environ, {
             "ALPACA_PAPER_ONLY": "true",
