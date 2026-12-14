@@ -648,9 +648,24 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         control = await db.alpaca_paper_position_controls.find_one({"_id": pair})
         if control:
             present = pair in broker_position_pairs
+            pair_fill = next(
+                (item for item in reconciliation.get("items", [])
+                 if item.get("pair") == pair),
+                None,
+            )
+            flat_fill_history = False
+            if pair_fill is not None:
+                try:
+                    net_fill_quantity = Decimal(str(
+                        pair_fill.get("net_filled_quantity") or "0"
+                    ))
+                    flat_fill_history = abs(net_fill_quantity) <= Decimal("0.00000001")
+                except (InvalidOperation, TypeError, ValueError):
+                    flat_fill_history = False
             reconciliation_status = (
                 "active" if present else
                 "pending_entry" if pair in active_buy_pairs else
+                "closed_no_position" if flat_fill_history else
                 "orphaned"
             )
             await db.alpaca_paper_position_controls.update_one(
@@ -665,6 +680,11 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
                     "reconciliation_status": reconciliation_status,
                     "reconciled_at": snapshot["synced_at"],
                     "manual_review_required": reconciliation_status == "orphaned",
+                    "archived_at": (
+                        snapshot["synced_at"]
+                        if reconciliation_status == "closed_no_position"
+                        else control.get("archived_at")
+                    ),
                 }},
             )
             if reconciliation_status == "orphaned":

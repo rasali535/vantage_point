@@ -3,6 +3,8 @@ name: Hostinger static frontend deployment
 on:
   push:
     branches: [main]
+    paths:
+      - "frontend/**"
   workflow_dispatch:
 
 permissions:
@@ -17,7 +19,7 @@ jobs:
     name: Build Vite frontend and deploy to Hostinger
     runs-on: ubuntu-latest
     env:
-      VITE_API_URL: https://vantage-point-1qv7.onrender.com
+      VITE_API_URL: https://vantage-point-2km6.onrender.com
       HOSTINGER_SFTP_HOST: ${{ secrets.HOSTINGER_SFTP_HOST }}
       HOSTINGER_SFTP_USERNAME: ${{ secrets.HOSTINGER_SFTP_USERNAME }}
       HOSTINGER_SFTP_PRIVATE_KEY: ${{ secrets.HOSTINGER_SFTP_PRIVATE_KEY }}
