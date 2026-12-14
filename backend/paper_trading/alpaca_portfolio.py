@@ -715,6 +715,12 @@ async def sync_alpaca_paper_portfolio(db, client, *, synced_at: str | None = Non
         "account_vs_fill_net_pnl_difference_usd": reconciliation.get(
             "account_vs_fill_net_pnl_difference_usd"
         ),
+        "portfolio_history_total_pnl_usd": reconciliation.get(
+            "portfolio_history_total_pnl_usd"
+        ),
+        "portfolio_history_vs_fill_net_pnl_difference_usd": reconciliation.get(
+            "portfolio_history_vs_fill_net_pnl_difference_usd"
+        ),
         "account_pnl_comparison_skipped": reconciliation.get(
             "account_pnl_comparison_skipped"
         ),
